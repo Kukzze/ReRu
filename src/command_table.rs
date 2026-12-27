@@ -232,9 +232,11 @@ const COMMANDS: &[&str] = &[
     "xgroup|createconsumer",
     "xgroup|delconsumer",
     "xgroup|destroy",
+    "xgroup|help",
     "xgroup|setid",
     "xinfo|consumers",
     "xinfo|groups",
+    "xinfo|help",
     "xinfo|stream",
     "xlen",
     "xread",
@@ -326,7 +328,7 @@ fn metadata(name: &str) -> Metadata {
         "slowlog|get" | "slowlog|len" | "slowlog|reset" => 2,
         "config|get" | "memory|usage" => -3,
         "config|set" => -4,
-        "acl|whoami" => 2,
+        "acl|whoami" | "xgroup|help" | "xinfo|help" => 2,
         "auth" | "pubsub" | "client|list" | "getex" | "lpop" | "rpop" | "hrandfield" | "spop"
         | "srandmember" | "zpopmin" | "zpopmax" | "pfadd" | "pfcount" | "pfmerge" | "scan"
         | "touch" | "mget" | "del" | "unlink" | "exists" | "watch" | "sunion" | "sinter"
@@ -389,7 +391,7 @@ fn metadata(name: &str) -> Metadata {
         | "unsubscribe" | "xread" | "xreadgroup" | "latency" | "latency|history"
         | "latency|latest" | "latency|reset" | "xgroup" | "xinfo" | "lmpop" | "blmpop"
         | "zmpop" | "bzmpop" | "sintercard" | "sunioncard" | "sdiffcard" | "zintercard"
-        | "zdiff" | "zinter" | "zunion" | "memory" => (0, 0, 0),
+        | "zdiff" | "zinter" | "zunion" | "memory" | "xgroup|help" | "xinfo|help" => (0, 0, 0),
         "copy" | "rename" | "renamenx" | "smove" | "lmove" | "blmove" | "rpoplpush"
         | "brpoplpush" | "zrangestore" | "lcs" => (1, 2, 1),
         "geosearchstore" => (1, 2, 1),

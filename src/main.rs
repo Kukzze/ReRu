@@ -1930,7 +1930,9 @@ fn validate_queued(command: &[Vec<u8>]) -> Result<(), Vec<u8>> {
     if valid {
         Ok(())
     } else {
-        let lower = connection::client_subcommand_name(command).map_or_else(
+        let help = connection::client_subcommand_name(command)
+            .or_else(|| stream_groups::help_name(command));
+        let lower = help.map_or_else(
             || String::from_utf8_lossy(name).to_ascii_lowercase(),
             str::to_owned,
         );

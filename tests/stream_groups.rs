@@ -1790,3 +1790,53 @@ fn xinfo_stream_count_zero_is_unlimited_and_negative_uses_the_default() {
         Reply::Error(b"ERR value is not an integer or out of range".to_vec())
     );
 }
+
+fn lines(values: &[&str]) -> Reply {
+    array(values.iter().map(|value| bulk(value.as_bytes())).collect())
+}
+
+#[test]
+fn stream_help_lists_supported_syntax_without_a_key() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    let xgroup = lines(&[
+        "XGROUP HELP",
+        "XGROUP CREATE <key> <group> <id|$> [MKSTREAM] [ENTRIESREAD <n>]",
+        "XGROUP SETID <key> <group> <id|$> [ENTRIESREAD <n>]",
+        "XGROUP DESTROY <key> <group>",
+        "XGROUP CREATECONSUMER <key> <group> <consumer>",
+        "XGROUP DELCONSUMER <key> <group> <consumer>",
+    ]);
+    let xinfo = lines(&[
+        "XINFO HELP",
+        "XINFO STREAM <key> [FULL [COUNT <count>]]",
+        "XINFO GROUPS <key>",
+        "XINFO CONSUMERS <key> <group>",
+    ]);
+    assert_eq!(c.call(&[b"XGROUP", b"HELP"]), xgroup);
+    assert_eq!(c.call(&[b"xinfo", b"help"]), xinfo);
+    for (parent, name) in [("XGROUP", "xgroup|help"), ("XINFO", "xinfo|help")] {
+        assert_eq!(
+            c.call(&[parent.as_bytes(), b"HELP", b"extra"]),
+            Reply::Error(
+                format!("ERR wrong number of arguments for '{name}' command").into_bytes()
+            )
+        );
+    }
+    assert_eq!(c.call(&[b"DBSIZE"]), integer(0));
+
+    assert_eq!(c.call(&[b"MULTI"]), ok());
+    assert_eq!(c.call(&[b"XGROUP", b"HELP"]), queued());
+    assert_eq!(c.call(&[b"XINFO", b"HELP"]), queued());
+    assert_eq!(c.call(&[b"EXEC"]), array(vec![xgroup, xinfo]));
+}
+
+#[test]
+fn stream_help_works_on_a_read_only_replica() {
+    let primary = Server::start();
+    let replica = Server::start_with(&["--replicaof", "127.0.0.1", &primary.port.to_string()]);
+    let mut c = Client::new(&replica);
+    for parent in [b"XGROUP".as_slice(), b"XINFO"] {
+        assert!(matches!(c.call(&[parent, b"HELP"]), Reply::Array(Some(_))));
+    }
+}
