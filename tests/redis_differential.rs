@@ -1155,6 +1155,119 @@ fn lcs_matches_redis_8() {
 }
 
 #[test]
+fn sort_matches_redis_8() {
+    let Ok(port) = std::env::var("RERU_REDIS_REFERENCE_PORT") else {
+        return;
+    };
+    let server = common::Server::start();
+    let mut ours = Client::new(&server);
+    let mut redis = Client::on_port(port.parse().unwrap());
+    let client::Reply::Array(Some(entries)) =
+        ours.call(&[b"COMMAND", b"INFO", b"SORT", b"SORT_RO"])
+    else {
+        panic!("invalid ReRu COMMAND INFO reply")
+    };
+    for entry in &entries {
+        compare_command_metadata(entry, &mut redis);
+    }
+
+    let (list, words, set, zset, string, out) = (
+        b"reru-diff:sort:list".as_slice(),
+        b"reru-diff:sort:words".as_slice(),
+        b"reru-diff:sort:set".as_slice(),
+        b"reru-diff:sort:zset".as_slice(),
+        b"reru-diff:sort:string".as_slice(),
+        b"reru-diff:sort:out".as_slice(),
+    );
+    let reset = &[b"DEL".as_slice(), list, words, set, zset, string, out];
+    redis.call(reset);
+    for command in [
+        &[
+            b"RPUSH".as_slice(),
+            list,
+            b"10",
+            b"1.0",
+            b"-inf",
+            b"01",
+            b"0x10",
+            b"-0",
+            b"1",
+            b"1e1",
+            b"0",
+            b"Infinity",
+            b"1",
+        ] as &[&[u8]],
+        &[
+            b"RPUSH",
+            words,
+            b"b\0",
+            b"a\0b",
+            b"B",
+            b"a\0a",
+            b"",
+            b"\xc3\xa9",
+            b"a",
+            b"\xff",
+        ],
+        &[b"SADD", set, b"3", b"+1", b"1", b"01", b"20", b"-7.5"],
+        &[
+            b"ZADD", zset, b"3", b"1", b"2", b"1.0", b"1", b"20", b"0", b"3",
+        ],
+        &[b"SET", string, b"x"],
+    ] {
+        compare(&mut ours, &mut redis, command);
+    }
+
+    let options: &[&[&[u8]]] = &[
+        &[],
+        &[b"DESC"],
+        &[b"ALPHA"],
+        &[b"alpha", b"desc"],
+        &[b"DESC", b"ASC"],
+        &[b"LIMIT", b"0", b"3"],
+        &[b"LIMIT", b"2", b"4", b"DESC"],
+        &[b"ALPHA", b"LIMIT", b"2", b"3"],
+        &[b"ALPHA", b"DESC", b"LIMIT", b"1", b"-1"],
+        &[b"LIMIT", b"-2", b"3"],
+        &[b"LIMIT", b"0", b"0"],
+        &[b"LIMIT", b"99", b"1"],
+        &[b"LIMIT", b"0", b"1", b"LIMIT", b"1", b"2"],
+        &[b"ALPHA\0x"],
+        &[b"NOPE"],
+        &[b"LIMIT"],
+        &[b"LIMIT", b"0"],
+        &[b"LIMIT", b"x", b"1", b"NOPE"],
+        &[b"LIMIT", b"0", b"+1"],
+        &[b"STORE"],
+    ];
+    for key in [
+        list,
+        words,
+        set,
+        zset,
+        string,
+        b"reru-diff:sort:missing".as_slice(),
+    ] {
+        for options in options {
+            for name in [b"SORT".as_slice(), b"SORT_RO"] {
+                let mut command = vec![name, key];
+                command.extend(*options);
+                compare(&mut ours, &mut redis, &command);
+                command.extend([b"STORE".as_slice(), out]);
+                compare(&mut ours, &mut redis, &command);
+                compare(&mut ours, &mut redis, &[b"LRANGE", out, b"0", b"-1"]);
+            }
+        }
+    }
+    for name in [b"SORT".as_slice(), b"SORT_RO"] {
+        compare(&mut ours, &mut redis, &[name]);
+        compare(&mut ours, &mut redis, &[name, list, b"BY"]);
+        compare(&mut ours, &mut redis, &[name, list, b"GET"]);
+    }
+    redis.call(reset);
+}
+
+#[test]
 fn info_keyspace_row_shape_matches_redis_8_10() {
     let Ok(port) = std::env::var("RERU_REDIS_REFERENCE_PORT") else {
         return;

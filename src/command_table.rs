@@ -199,6 +199,8 @@ const COMMANDS: &[&str] = &[
     "smembers",
     "smismember",
     "smove",
+    "sort",
+    "sort_ro",
     "spop",
     "srandmember",
     "srem",
@@ -333,7 +335,8 @@ fn metadata(name: &str) -> Metadata {
         "auth" | "pubsub" | "client|list" | "getex" | "lpop" | "rpop" | "hrandfield" | "spop"
         | "srandmember" | "zpopmin" | "zpopmax" | "pfadd" | "pfcount" | "pfmerge" | "scan"
         | "touch" | "mget" | "del" | "unlink" | "exists" | "watch" | "sunion" | "sinter"
-        | "sdiff" | "bitcount" | "bitfield" | "bitfield_ro" | "command|info" => -2,
+        | "sdiff" | "sort" | "sort_ro" | "bitcount" | "bitfield" | "bitfield_ro"
+        | "command|info" => -2,
         "set" | "mset" | "msetnx" | "lcs" | "client|kill" => -3,
         "setex" | "psetex" | "setrange" | "setbit" | "xgroup|destroy" => 4,
         "hset" | "hmset" | "zadd" => -4,
@@ -629,10 +632,13 @@ pub(crate) fn key_indices(command: &[Vec<u8>]) -> Option<Vec<usize>> {
         // The migration handler validates slot ownership and returns NOKEY
         // when the source lacks the key, even while the slot is migrating.
         "migrate" => return Some(Vec::new()),
-        "georadius" | "georadiusbymember" => {
+        "georadius" | "georadiusbymember" | "sort" => {
             command.get(1)?;
             let mut indices = vec![1];
-            indices.extend(crate::geo::store_key_index(command));
+            indices.extend(
+                crate::geo::store_key_index(command)
+                    .or_else(|| crate::sort::store_key_index(command)),
+            );
             return Some(indices);
         }
         "lmpop" | "zmpop" | "sintercard" | "sunioncard" | "sdiffcard" | "zintercard" | "zunion"
@@ -809,6 +815,8 @@ mod tests {
             ("renamenx", (3, 1, 2, 1)),
             ("copy", (-3, 1, 2, 1)),
             ("smove", (4, 1, 2, 1)),
+            ("sort", (-2, 1, 1, 1)),
+            ("sort_ro", (-2, 1, 1, 1)),
             ("zrangestore", (-5, 1, 2, 1)),
             ("dbsize", (1, 0, 0, 0)),
             ("randomkey", (1, 0, 0, 0)),
@@ -847,5 +855,17 @@ mod tests {
         check(&[b"MEMORY", b"USAGE", b"key", b"SAMPLES", b"5"], &[2]);
         check(&[b"CLUSTER", b"KEYSLOT", b"a"], &[]);
         check(&[b"LCS", b"a", b"b", b"IDX", b"WITHMATCHLEN"], &[1, 2]);
+        check(&[b"SORT", b"STORE", b"DESC"], &[1]);
+        check(
+            &[b"SORT", b"a", b"STORE", b"b", b"ALPHA", b"STORE", b"c"],
+            &[1, 6],
+        );
+        check(
+            &[b"SORT", b"a", b"LIMIT", b"STORE", b"x", b"STORE", b"b"],
+            &[1, 6],
+        );
+        check(&[b"SORT", b"a", b"GET", b"STORE", b"STORE", b"b"], &[1, 5]);
+        check(&[b"SORT", b"a", b"STORE"], &[1]);
+        check(&[b"SORT_RO", b"a", b"STORE", b"b"], &[1]);
     }
 }

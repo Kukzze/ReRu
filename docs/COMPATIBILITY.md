@@ -19,6 +19,7 @@ tests; it does not certify complete compatibility with Redis.
 | Bitmaps | `SETBIT`, `GETBIT`, `BITCOUNT`, `BITOP`, `BITPOS`, `BITFIELD`, `BITFIELD_RO` | Bitmaps stored as strings, byte/bit count ranges, AND/OR/XOR/NOT; bitfield GET/SET/INCRBY, signed/unsigned widths, `#` offsets and WRAP/SAT/FAIL overflow modes |
 | HyperLogLog | `PFADD`, `PFCOUNT`, `PFMERGE` | Approximate distinct counts, multi-key unions, binary members, Redis dense/sparse interchange, cached cardinality |
 | Geospatial | `GEOADD`, `GEOPOS`, `GEOHASH`, `GEODIST`, `GEOSEARCH`, `GEOSEARCHSTORE`, `GEORADIUS`, `GEORADIUSBYMEMBER`, `GEORADIUS_RO`, `GEORADIUSBYMEMBER_RO` | Geo points use sorted-set scores; NX/XX/CH, positions and distances, radius/box search, sort/count, decorated results, and destination storing |
+| Sorting | `SORT`, `SORT_RO` | Numeric or `ALPHA` order of lists, sets and sorted-set members with ASC/DESC and `LIMIT`; `SORT ... STORE` writes a list; `BY` and `GET` are unsupported |
 | Keyspace | `TYPE`, `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `DBSIZE`, `KEYS`, `SCAN`, `RANDOMKEY`, `COPY`, `RENAME`, `RENAMENX`, `TTL`, `PTTL`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `OBJECT ENCODING`, `OBJECT REFCOUNT`, `MEMORY USAGE`, `FLUSHDB`, `FLUSHALL` | Multiple keys, glob and type filtered scanning, rename/copy with TTL, relative/absolute expiry conditions with `EXPIRETIME` rounding half up and `PEXPIRETIME` exact for absolute deadlines, advisory encoding labels with Redis 8 thresholds, constant reference counts, logical per-key memory estimates, whole-database flush |
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` | Queuing, atomic execution relative to other commands, runtime errors, optimistic locking |
 | Pub/Sub | `PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBSUB` | Binary channels/messages, glob patterns, RESP2 subscribed mode, CHANNELS/NUMSUB/NUMPAT; local process only. Each subscriber has its own output buffer and writer thread; frames are queued whole, a publish never waits for a slow reader or skips a live listener, and a subscriber is dropped only above 32 MiB of buffered output or after staying above 8 MiB for 60 seconds. `UNSUBSCRIBE`/`PUNSUBSCRIBE` without names replies in sorted order where Redis uses hash order |
@@ -49,7 +50,7 @@ entries, and `COMMAND COUNT` counts those entries. Redis documents
 [`XINFO HELP`](https://redis.io/docs/latest/commands/xinfo-help/) return RESP2
 arrays of simple strings with ReRu's supported stream syntax.
 
-ReRu lists **273 commands and subcommands**. Of these, **267 match (58.2%)** the
+ReRu lists **275 commands and subcommands**. Of these, **269 match (58.6%)** the
 459 entries in the pinned Redis 8.10.2 command JSON inventory. The other six
 are vector commands absent from that inventory. This measures command names.
 Run
@@ -115,6 +116,31 @@ The `_RO` variants reject store options. Integration tests in `tests/geo.rs`
 cover exact replies, legacy option/unit errors, binary names, destination
 overwrite/deletion, WATCH, transactions and AOF restart, with an optional
 Redis 8.10.2 differential test. Cross-dateline box behavior remains unverified.
+
+`SORT` and `SORT_RO` do not implement `BY` and `GET`: they return
+`ERR SORT BY is not supported by ReRu` and the same for `GET`. A sorted set is
+sorted by member, not by score. Numbers are compared as doubles and may be
+decimal, hexadecimal or infinite. Any other element fails the command, even one
+that `LIMIT` leaves out. Equal numbers such as `1` and `1.0` are ordered by
+their bytes. `ALPHA` compares bytes, like Redis with `LC_COLLATE=C`; other
+collations are not supported. As in Redis, a zero byte ends that comparison when
+the result is returned and not stored, and strings of a list that tie this way
+stay in list order. Redis has no fixed order for such ties in sets and sorted
+sets, where ReRu compares the remaining bytes. `SORT` counts as a write even
+without `STORE`, so a read-only replica refuses it and runs `SORT_RO`. Above
+`maxmemory` Redis refuses every `SORT`; ReRu refuses only a `STORE` that would
+grow the dataset.
+
+Outside MULTI, `SORT` holds the command gate to copy the elements and to write
+the `STORE` list, but not while it sorts, so other clients are served meanwhile.
+The copy needs memory in proportion to the key. If the source is written during
+the sort, `STORE` sorts it again with the gate held, so the stored list is never
+older than the source. Inside MULTI the gate is held throughout. Tests in
+`tests/sort.rs` cover exact replies, error precedence, WATCH, blocked clients,
+AOF restart, replicas and concurrent writes, and an optional differential test
+compares both commands with Redis 8.10.2. Redis documents
+[SORT](https://redis.io/docs/latest/commands/sort/) and
+[SORT_RO](https://redis.io/docs/latest/commands/sort_ro/).
 
 WATCH tracks writes even if the resulting value is unchanged, missing-key
 creation/deletion, and natural expiry. EXEC and DISCARD clear the connection's
@@ -354,7 +380,7 @@ order. A negative `LIMIT` offset selects nothing and a negative count means all,
 both as in Redis. Score bounds report `ERR min or max is not a float`, and an
 empty bound reads as zero; `ZADD` and `ZINCRBY` still reject an empty or
 unparsable score with `ERR value is not a valid float`. Hex-float literals such
-as `0x1`, which Redis accepts through `strtod`, are rejected everywhere.
+as `0x1`, which Redis accepts through `strtod`, are rejected by these commands.
 Lex ranges use the score-ordered index and should be used with equal scores,
 the ordering condition documented by Redis. Score replies follow Redis's
 `fpconv_dtoa` rules: a value that fits exactly in half the `i64` range prints as
