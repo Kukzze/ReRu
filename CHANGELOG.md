@@ -20,6 +20,7 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Added `XGROUP HELP` and `XINFO HELP`, listing the stream syntax ReRu supports.
 - Added the `commandstats` section to `INFO`, with calls, execution time,
   rejected calls and failed calls per command and subcommand. It is included in
   `INFO all` and `INFO everything` but not in the default report, and
