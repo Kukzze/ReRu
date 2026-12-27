@@ -277,9 +277,15 @@ pub fn execute(command: &[Vec<u8>], store: &Store) -> Option<Vec<u8>> {
     }
     Some(execute_inner(command, store).unwrap_or_else(|error| error))
 }
+
 fn help(lines: &[&str]) -> Vec<u8> {
-    let values: Vec<Vec<u8>> = lines.iter().map(|line| line.as_bytes().to_vec()).collect();
-    protocol::array(&values)
+    let mut reply = format!("*{}\r\n", lines.len());
+    for line in lines {
+        reply.push('+');
+        reply.push_str(line);
+        reply.push_str("\r\n");
+    }
+    reply.into_bytes()
 }
 
 const XGROUP_HELP: &[&str] = &[

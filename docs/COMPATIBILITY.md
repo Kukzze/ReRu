@@ -25,7 +25,7 @@ tests; it does not certify complete compatibility with Redis.
 | Connection close | `QUIT` | Ignores extra arguments, replies OK, and closes the connection |
 | Authentication | `AUTH`, `ACL WHOAMI` | Startup-configured password for the default user, connection-local authentication and authenticated ReRu replication |
 | Configuration | `CONFIG GET`, `CONFIG SET`, [`CONFIG RESETSTAT`](https://redis.io/docs/latest/commands/config-resetstat/) | Runtime `maxmemory`, `maxmemory-policy`, `maxclients`, `latency-monitor-threshold`, `slowlog-log-slower-than`, and `slowlog-max-len`; GET also reports AOF enabled/fsync mode and configured RDB dir/dbfilename; RESETSTAT clears counters exposed by INFO and leaves the slowlog intact |
-| Observability | `INFO`, [`LATENCY LATEST`](https://redis.io/docs/latest/commands/latency-latest/), [`LATENCY HISTORY`](https://redis.io/docs/latest/commands/latency-history/), [`LATENCY RESET`](https://redis.io/docs/latest/commands/latency-reset/), [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/), [`SLOWLOG LEN`](https://redis.io/docs/latest/commands/slowlog-len/), [`SLOWLOG RESET`](https://redis.io/docs/latest/commands/slowlog-reset/) | Partial `memory`, `stats`, `clients`, `persistence`, and `keyspace` INFO sections, which accept multiple sections and the `all`, `everything`, and `default` aliases (`INFO keyspace` reports `db0` with `keys`, `expires`, `avg_ttl`, and `subexpiry`); only the `command` latency event is implemented, blocking commands are excluded so wait time is not counted, same-second spikes merge by maximum, up to 160 recent samples are retained, and `LATENCY` commands are not monitored. Commands queued in `MULTI` are not timed individually; `EXEC` is measured as one command. The slowlog records the newest commands first, keeps at most `slowlog-max-len` entries, treats a negative `slowlog-log-slower-than` as disabled, and truncates entries to 32 arguments and 128 bytes per argument; `SLOWLOG GET` defaults to 10 entries and accepts `-1` for all. Blocking commands are not added to the slowlog and queued commands are not logged individually |
+| Observability | `INFO`, [`LATENCY LATEST`](https://redis.io/docs/latest/commands/latency-latest/), [`LATENCY HISTORY`](https://redis.io/docs/latest/commands/latency-history/), [`LATENCY RESET`](https://redis.io/docs/latest/commands/latency-reset/), [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/), [`SLOWLOG LEN`](https://redis.io/docs/latest/commands/slowlog-len/), [`SLOWLOG RESET`](https://redis.io/docs/latest/commands/slowlog-reset/) | Partial `memory`, `stats`, `clients`, `persistence`, `commandstats`, and `keyspace` INFO sections, which accept multiple sections and the `all`, `everything`, and `default` aliases (`INFO keyspace` reports `db0` with `keys`, `expires`, `avg_ttl`, and `subexpiry`); only the `command` latency event is implemented, blocking commands are excluded so wait time is not counted, same-second spikes merge by maximum, up to 160 recent samples are retained, and `LATENCY` commands are not monitored. Commands queued in `MULTI` are not timed individually; `EXEC` is measured as one command. The slowlog records the newest commands first, keeps at most `slowlog-max-len` entries, treats a negative `slowlog-log-slower-than` as disabled, and truncates entries to 32 arguments and 128 bytes per argument; `SLOWLOG GET` defaults to 10 entries and accepts `-1` for all. Blocking commands are not added to the slowlog and queued commands are not logged individually |
 | Server time | `TIME` | Epoch seconds and microseconds as RESP2 bulk strings |
 | Persistence | `SAVE`, `BGSAVE`, `LASTSAVE`, `DUMP`, `RESTORE`, `BGREWRITEAOF` | Initial Redis RDB interoperability; supported values, key expiry, checksums, REPLACE/ABSTTL; manual single-file AOF compaction |
 | Command introspection | [`COMMAND`](https://redis.io/docs/latest/commands/command/), `COMMAND COUNT`, `COMMAND INFO` | Lists ReRu's implemented command metadata, counts entries, or looks up names |
@@ -45,7 +45,11 @@ entries, and `COMMAND COUNT` counts those entries. Redis documents
 [`COMMAND COUNT`](https://redis.io/docs/latest/commands/command-count/), and
 [`COMMAND INFO`](https://redis.io/docs/latest/commands/command-info/).
 
-ReRu lists **270 commands and subcommands**. Of these, **264 match (57.5%)** the
+[`XGROUP HELP`](https://redis.io/docs/latest/commands/xgroup-help/) and
+[`XINFO HELP`](https://redis.io/docs/latest/commands/xinfo-help/) return RESP2
+arrays of simple strings with ReRu's supported stream syntax.
+
+ReRu lists **273 commands and subcommands**. Of these, **267 match (58.2%)** the
 459 entries in the pinned Redis 8.10.2 command JSON inventory. The other six
 are vector commands absent from that inventory. This measures command names.
 Run
@@ -263,6 +267,19 @@ This differs from Redis's sampled active-expiry algorithm.
 `INFO memory` exposes `reru_retained_keys` (including expired entries not yet
 reclaimed) and `reru_expiry_index_keys`. `INFO stats` exposes
 `reru_active_expired_keys`, counting only keys physically removed by the worker.
+`INFO commandstats` reports
+`cmdstat_<name>:calls=...,usec=...,usec_per_call=...,rejected_calls=...,failed_calls=...`
+for each command used since startup or the last `CONFIG RESETSTAT`, using
+`parent|subcommand` names. As in Redis, it appears in `INFO all` and
+`INFO everything` but not in the default report. `rejected_calls` counts commands
+refused before they run, such as a wrong argument count, `NOAUTH`, `READONLY`,
+`OOM` or a Cluster redirect; `failed_calls` counts commands that ran and returned
+an error. Queued commands count when `EXEC` runs them. Unknown commands and
+subcommands have no row. Rows are sorted by name, while Redis does not define an
+order. `usec` normally excludes waiting for the command gate and persistence, but
+includes both for a non-blocking `XREAD` or `XREADGROUP`. Outside
+`MULTI`, commands that can block (`BLPOP`, `XREAD BLOCK`, and similar) add no
+`usec`, because ReRu does not separate their execution time from their wait.
 `INFO keyspace` reports database 0 in Redis 8.10.2's
 `db0:keys=...,expires=...,avg_ttl=...,subexpiry=...` format and omits the row
 when empty. It excludes expired keys and hashes whose fields have all expired,
@@ -325,7 +342,10 @@ after a server restart or when switching servers.
 
 Sorted sets keep a member lookup map and a score-ordered index. Score changes
 update both indexes. Rank lookup is still linear in the number of members;
-range scans advance through the ordered index. `ZRANGE` supports rank indexes,
+range scans advance through the ordered index. `ZRANK` and `ZREVRANK` accept
+`WITHSCORE` and return the integer rank and bulk-string score in a two-element
+array. A missing key or member returns a null array with `WITHSCORE` and a null
+bulk string without it. `ZRANGE` supports rank indexes,
 `BYSCORE`, `BYLEX`, `REV`, `WITHSCORES`, and `LIMIT` on applicable ranges.
 `ZRANGESTORE` reuses that selection, replaces the destination with the result,
 clears its TTL, and deletes it when nothing matches. `LIMIT` without `BYSCORE` or

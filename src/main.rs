@@ -9,6 +9,7 @@ mod cache;
 mod clients;
 mod cluster;
 mod collections;
+mod command_stats;
 mod command_table;
 mod connection;
 mod dataset;
@@ -113,6 +114,7 @@ struct SharedStore {
     expiry: expiry::Expiry,
     latency: latency::Monitor,
     slowlog: slowlog::SlowLog,
+    command_stats: command_stats::CommandStats,
     clients: Arc<clients::Limits>,
     client_registry: clients::Registry,
     pubsub: pubsub::Hub,
@@ -1993,13 +1995,16 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             && !command[0].eq_ignore_ascii_case(b"HELLO")
             && !command[0].eq_ignore_ascii_case(b"RESET")
         {
+            store.command_stats.reject(&command);
             if reply_enabled {
                 subscription.write(b"-NOAUTH Authentication required.\r\n")?;
             }
             continue;
         }
+        let mut started = Instant::now();
         if command[0].eq_ignore_ascii_case(b"RESET") {
             if command.len() != 1 {
+                store.command_stats.reject(&command);
                 transaction_error |= transaction.is_some();
                 if reply_enabled {
                     subscription.write(&protocol::error(
@@ -2012,6 +2017,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             if client.killed() {
                 break;
             }
+            started = Instant::now();
             transaction = None;
             client.set_queued(None);
             transaction_error = false;
@@ -2020,6 +2026,9 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             subscription.reset();
             session.reset(&client);
             authenticated = !store.auth.required();
+            store
+                .command_stats
+                .record(&command, b"+RESET\r\n", started.elapsed());
             if reply_enabled || replies_were_off {
                 subscription.write(b"+RESET\r\n")?;
             }
@@ -2035,6 +2044,9 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             return serve_replica(stream, &store, &client);
         }
         if command[0].eq_ignore_ascii_case(b"QUIT") {
+            store
+                .command_stats
+                .record(&command, b"+OK\r\n", started.elapsed());
             // QUIT has arity -1 in Redis: extra arguments are ignored.
             if reply_enabled {
                 subscription.write(b"+OK\r\n")?;
@@ -2046,7 +2058,15 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             if client.killed() {
                 break;
             }
-            subscription.change(&command)?;
+            started = Instant::now();
+            // The change writes its own reply; a missing channel is its only error.
+            if command_table::violates_declared_arity(&command) {
+                store.command_stats.reject(&command);
+                subscription.change(&command)?;
+            } else {
+                subscription.change(&command)?;
+                store.command_stats.record(&command, b"", started.elapsed());
+            }
             continue;
         }
         if subscription.active() {
@@ -2061,10 +2081,15 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                     reply
                 };
                 let _gate = store.command_gate.lock().unwrap();
+                started = Instant::now();
+                store
+                    .command_stats
+                    .record(&command, &reply, started.elapsed());
                 if reply_enabled {
                     subscription.write(&reply)?;
                 }
             } else {
+                store.command_stats.reject(&command);
                 let name = connection::client_subcommand_name(&command).map_or_else(
                     || String::from_utf8_lossy(&command[0]).to_ascii_lowercase(),
                     str::to_owned,
@@ -2107,6 +2132,12 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
         } else {
             store.slowlog.start(&command)
         };
+        // MULTI and WATCH run at once inside a transaction; the rest are queued.
+        let queues =
+            queued_only && !starts_transaction && !command[0].eq_ignore_ascii_case(b"WATCH");
+        // Set where the default, up to the end of dispatch, would also count
+        // waiting or persistence.
+        let mut elapsed = None;
         let mut replied_early = false;
         let mut transaction_reply = false;
         let mut release_subscriptions = false;
@@ -2145,6 +2176,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                 if client.killed() {
                     break;
                 }
+                started = Instant::now();
                 watches.watch(&command[1..]);
                 b"+OK\r\n".to_vec()
             }
@@ -2193,6 +2225,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                     if client.killed() {
                         break;
                     }
+                    started = Instant::now();
                     let route_error = store.cluster.as_ref().and_then(|cluster| {
                         cluster.route_commands(
                             queued.iter().map(Vec::as_slice),
@@ -2224,6 +2257,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                             subscription.hold();
                         }
                         for queued_command in queued {
+                            let queued_started = Instant::now();
                             let result = if queued_command[0].eq_ignore_ascii_case(b"AUTH") {
                                 store.auth.authenticate(&queued_command, &mut authenticated)
                             } else if pubsub::is_subscription_command(&queued_command) {
@@ -2251,6 +2285,11 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                             } else {
                                 execute_checked(&queued_command, &store, false)
                             };
+                            store.command_stats.record(
+                                &queued_command,
+                                &result,
+                                queued_started.elapsed(),
+                            );
                             if session.reply_for(
                                 connection::Session::is_reply_action(&queued_command),
                                 !session.replies_off(),
@@ -2258,6 +2297,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                                 response.extend(result);
                             }
                         }
+                        elapsed = Some(started.elapsed());
                         if writes {
                             if let Err(error) = save_and_publish(&store) {
                                 response = misconf(&error);
@@ -2329,6 +2369,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             if client.killed() {
                 break;
             }
+            started = Instant::now();
             let mut response = session
                 .execute(&command, &store, &client, &mut authenticated)
                 .unwrap_or_else(|| {
@@ -2340,6 +2381,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                         execute_checked(&command, &store, true)
                     }
                 });
+            elapsed = Some(started.elapsed());
             if is_mutating(&command) || hyperloglog::may_update_cache(&command) {
                 if let Err(error) = save_and_publish(&store) {
                     response = misconf(&error);
@@ -2352,6 +2394,18 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
         }
         if starts_transaction || ends_transaction {
             client.set_queued(transaction.as_ref().map(Vec::len));
+        }
+        if !queues {
+            // The wait inside a blocking command is not execution time, and the
+            // two are not measured apart.
+            let elapsed = if latency::is_blocking(&command) {
+                Duration::ZERO
+            } else {
+                elapsed.unwrap_or_else(|| started.elapsed())
+            };
+            store.command_stats.record(&command, &response, elapsed);
+        } else if response.starts_with(b"-") {
+            store.command_stats.reject(&command);
         }
         store.latency.record(latency_started);
         if store.slowlog.over_threshold(slowlog_started) {
@@ -2544,6 +2598,7 @@ fn main() -> io::Result<()> {
         expiry: expiry::Expiry::default(),
         latency: latency::Monitor::default(),
         slowlog: slowlog::SlowLog::default(),
+        command_stats: command_stats::CommandStats::default(),
         clients: Arc::new(clients::Limits::new(maxclients)),
         client_registry: clients::Registry::default(),
         aof_rewrite: aof::Rewrite::default(),

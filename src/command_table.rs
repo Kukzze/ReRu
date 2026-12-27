@@ -325,7 +325,8 @@ fn metadata(name: &str) -> Metadata {
         "client" | "config" | "acl" | "xgroup" | "xinfo" | "cluster" | "latency"
         | "latency|reset" | "object" | "memory" | "slowlog" => -2,
         "client|unblock" => -3,
-        "slowlog|get" | "slowlog|len" | "slowlog|reset" => 2,
+        "slowlog|get" => -2,
+        "slowlog|len" | "slowlog|reset" => 2,
         "config|get" | "memory|usage" => -3,
         "config|set" => -4,
         "acl|whoami" | "xgroup|help" | "xinfo|help" => 2,
@@ -425,22 +426,47 @@ fn metadata(name: &str) -> Metadata {
     }
 }
 
-pub(crate) fn activity_name(command: &[Vec<u8>]) -> &'static str {
-    static NAMES: LazyLock<HashMap<&'static str, bool>> = LazyLock::new(|| {
-        let mut names = HashMap::new();
-        for &name in COMMANDS.iter().chain(&[
-            "pubsub|channels",
-            "pubsub|numpat",
-            "pubsub|numsub",
-            "replsync",
-        ]) {
-            if let Some((root, _)) = name.split_once('|') {
-                names.insert(root, true);
-            }
-            names.entry(name).or_insert(false);
+/// ReRu's internal replica handshake: shown as client activity, not a command.
+const REPLICA_SYNC: &str = "replsync";
+
+/// Command and subcommand names, with `true` for containers of subcommands.
+static NAMES: LazyLock<HashMap<&'static str, bool>> = LazyLock::new(|| {
+    let mut names = HashMap::new();
+    for &name in COMMANDS.iter().chain(&[
+        "pubsub|channels",
+        "pubsub|numpat",
+        "pubsub|numsub",
+        REPLICA_SYNC,
+    ]) {
+        if let Some((root, _)) = name.split_once('|') {
+            names.insert(root, true);
         }
-        names
-    });
+        names.entry(name).or_insert(false);
+    }
+    names
+});
+
+pub(crate) fn stats_names() -> impl Iterator<Item = &'static str> {
+    NAMES.keys().copied().filter(|name| *name != REPLICA_SYNC)
+}
+
+/// The `INFO commandstats` row for a command. A container without a subcommand
+/// has its own row; an unknown name or subcommand has none, as in Redis.
+pub(crate) fn stats_name(command: &[Vec<u8>]) -> Option<&'static str> {
+    match activity_name(command) {
+        "NULL" if command.len() == 1 => {
+            let root = String::from_utf8_lossy(&command[0]).to_ascii_lowercase();
+            NAMES
+                .get_key_value(root.as_str())
+                .filter(|(_, is_container)| **is_container)
+                .map(|(name, _)| *name)
+        }
+        "NULL" | REPLICA_SYNC => None,
+        name => Some(name),
+    }
+}
+
+pub(crate) fn activity_name(command: &[Vec<u8>]) -> &'static str {
     let mut name = [0u8; 64];
     let root_len = command[0].len();
     if root_len >= name.len() || command[0].contains(&b'|') {
@@ -555,6 +581,24 @@ pub(crate) fn queued_arity(command: &[Vec<u8>]) -> Option<bool> {
     } else {
         command.len() >= arity.unsigned_abs() as usize
     })
+}
+
+/// Like `queued_arity`, but checks a subcommand against its own arity.
+pub(crate) fn violates_declared_arity(command: &[Vec<u8>]) -> bool {
+    let Some(name) = stats_name(command) else {
+        return false;
+    };
+    let arity = match name {
+        // PUBSUB subcommands have no metadata entry of their own.
+        "pubsub|numpat" => 2,
+        "pubsub|channels" | "pubsub|numsub" => -2,
+        name => metadata(name).arity,
+    };
+    if arity > 0 {
+        command.len() != arity as usize
+    } else {
+        command.len() < arity.unsigned_abs() as usize
+    }
 }
 
 /// Resolve Cluster keys from the fixed positions advertised by COMMAND INFO.
@@ -721,6 +765,20 @@ mod tests {
         for name in root_commands() {
             metadata(&name);
         }
+    }
+
+    #[test]
+    fn every_stats_name_resolves_to_itself_and_has_an_arity() {
+        for name in stats_names() {
+            let command: Vec<Vec<u8>> = name
+                .split('|')
+                .map(|part| part.to_ascii_uppercase().into_bytes())
+                .collect();
+            assert_eq!(stats_name(&command), Some(name));
+            // Metadata lookup panics for a name without an arity.
+            violates_declared_arity(&command);
+        }
+        assert_eq!(stats_name(&[b"REPLSYNC".to_vec()]), None);
     }
 
     #[test]

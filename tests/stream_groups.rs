@@ -1792,7 +1792,12 @@ fn xinfo_stream_count_zero_is_unlimited_and_negative_uses_the_default() {
 }
 
 fn lines(values: &[&str]) -> Reply {
-    array(values.iter().map(|value| bulk(value.as_bytes())).collect())
+    array(
+        values
+            .iter()
+            .map(|value| Reply::Simple(value.as_bytes().to_vec()))
+            .collect(),
+    )
 }
 
 #[test]
@@ -1816,11 +1821,25 @@ fn stream_help_lists_supported_syntax_without_a_key() {
     assert_eq!(c.call(&[b"XGROUP", b"HELP"]), xgroup);
     assert_eq!(c.call(&[b"xinfo", b"help"]), xinfo);
     for (parent, name) in [("XGROUP", "xgroup|help"), ("XINFO", "xinfo|help")] {
+        let Reply::Array(Some(entries)) = c.call(&[b"COMMAND", b"INFO", name.as_bytes()]) else {
+            panic!("expected command metadata for {name}");
+        };
+        let [Reply::Array(Some(metadata))] = entries.as_slice() else {
+            panic!("missing command metadata for {name}");
+        };
+        assert_eq!(metadata[0], bulk(name.as_bytes()));
+        assert_eq!(metadata[1], integer(2));
+        assert_eq!(metadata[3..6], [integer(0), integer(0), integer(0)]);
+        let extra_argument = [parent.as_bytes(), b"HELP", b"extra"];
+        let wrong_arity = Reply::Error(
+            format!("ERR wrong number of arguments for '{name}' command").into_bytes(),
+        );
+        assert_eq!(c.call(&extra_argument), wrong_arity);
+        assert_eq!(c.call(&[b"MULTI"]), ok());
+        assert_eq!(c.call(&extra_argument), wrong_arity);
         assert_eq!(
-            c.call(&[parent.as_bytes(), b"HELP", b"extra"]),
-            Reply::Error(
-                format!("ERR wrong number of arguments for '{name}' command").into_bytes()
-            )
+            c.call(&[b"EXEC"]),
+            Reply::Error(b"EXECABORT Transaction discarded because of previous errors.".to_vec())
         );
     }
     assert_eq!(c.call(&[b"DBSIZE"]), integer(0));
