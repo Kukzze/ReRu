@@ -227,15 +227,15 @@ fn config_get_returns_actual_server_bind_address_and_port() {
         )
     ));
 
-    assert!(matches!(
+    assert_eq!(
         client.call(&[b"CONFIG", b"SET", b"port", b"7000"]),
-        Reply::Error(_)
-    ));
+        Reply::Error(b"ERR Unsupported CONFIG parameter".to_vec())
+    );
 
-    assert!(matches!(
+    assert_eq!(
         client.call(&[b"CONFIG", b"SET", b"bind", b"0.0.0.0"]),
-        Reply::Error(_)
-    ));
+        Reply::Error(b"ERR Unsupported CONFIG parameter".to_vec())
+    );
 }
 
 #[test]
