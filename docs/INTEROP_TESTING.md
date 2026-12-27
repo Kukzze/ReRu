@@ -43,6 +43,10 @@ On Apple silicon, `array_numeric_*` and
 those numbers with `long double`, which has less precision on that platform than
 on x86-64 Linux. CI compares on x86-64 Linux.
 
+`sort_matches_redis_8` fails against a Redis that runs on macOS. The test sorts
+list strings that are equal up to a zero byte. Redis on Linux leaves those in
+list order, and Redis on macOS does not.
+
 ## RDB interoperability
 
 `scripts/test_rdb_interop.py` checks the full exchange path:
