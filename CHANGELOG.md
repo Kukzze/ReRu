@@ -22,7 +22,10 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 - Added `SORT` and `SORT_RO` for lists, sets and sorted sets with `ASC`, `DESC`,
   `ALPHA` and `LIMIT`, and `SORT ... STORE`. Other clients are served while a
-  large key is being sorted. `BY` and `GET` return an explicit error.
+  large key is being sorted.
+- Added `BY` and `GET` patterns to `SORT` and `SORT_RO`, for strings and hash
+  fields. Other clients wait for the whole sort if the patterns read other keys
+  and the command has `STORE`, or `LIMIT` with such a `GET`.
 - Added `XGROUP HELP` and `XINFO HELP`, listing the stream syntax ReRu supports.
 - Added the `commandstats` section to `INFO`, with calls, execution time,
   rejected calls and failed calls per command and subcommand. It is included in

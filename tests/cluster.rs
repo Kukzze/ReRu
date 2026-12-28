@@ -142,6 +142,64 @@ fn sort_store_routes_source_and_destination_keys() {
     }
 }
 
+#[test]
+fn sort_patterns_have_to_stay_in_the_slot_of_the_key() {
+    let (a, _b) = pair();
+    let mut c = Client::new(&a);
+    assert_eq!(c.call(&[b"RPUSH", b"{bar}list", b"1", b"2"]), integer(2));
+    assert_eq!(
+        c.call(&[b"MSET", b"{bar}w_1", b"4", b"{bar}w_2", b"3"]),
+        ok()
+    );
+    let denied = |option: &str| {
+        Reply::Error(
+            format!(
+                "ERR {option} option of SORT denied in Cluster mode when keys formed by the \
+                 pattern may be in different slots."
+            )
+            .into_bytes(),
+        )
+    };
+    let values = |values: &[&str]| {
+        let bulk = |value: &&str| Reply::Bulk(Some(value.as_bytes().to_vec()));
+        array(values.iter().map(bulk).collect())
+    };
+    for name in [b"SORT".as_slice(), b"SORT_RO"] {
+        let mut sort = |options: &[&[u8]]| c.call(&[&[name, b"{bar}list"], options].concat());
+        // Only a complete hash tag in front of the `*` keeps all keys together.
+        for pattern in [
+            b"w_*".as_slice(),
+            b"bar*",
+            b"*{bar}",
+            b"{bar*}",
+            b"{bar*",
+            b"{}{bar}*",
+            b"{foo}{bar}*",
+            b"w_*->{bar}",
+        ] {
+            assert_eq!(sort(&[b"BY", pattern]), denied("BY"), "{pattern:?}");
+            assert_eq!(sort(&[b"GET", pattern]), denied("GET"), "{pattern:?}");
+        }
+        assert_eq!(sort(&[b"BY", b"{bar}w_*"]), values(&["2", "1"]));
+        assert_eq!(sort(&[b"GET", b"{bar}w_*"]), values(&["4", "3"]));
+        assert_eq!(sort(&[b"DESC", b"GET", b"#"]), values(&["2", "1"]));
+        // Without a `*` nothing is looked up. BY takes any such pattern, but
+        // GET still wants the slot of the key.
+        assert_eq!(sort(&[b"BY", b"nosort"]), values(&["1", "2"]));
+        assert_eq!(sort(&[b"GET", b"plain"]), denied("GET"));
+        assert_eq!(
+            sort(&[b"GET", b"plain{bar}"]),
+            array(vec![Reply::Bulk(None), Reply::Bulk(None)])
+        );
+        // Options are read from left to right, and the first error counts.
+        assert_eq!(sort(&[b"BY", b"w_*", b"NOPE"]), denied("BY"));
+        assert_eq!(
+            sort(&[b"NOPE", b"BY", b"w_*"]),
+            Reply::Error(b"ERR syntax error".to_vec())
+        );
+    }
+}
+
 const SECOND_ID: &str = "2222222222222222222222222222222222222222";
 
 /// Cluster nodes must know both ports before they start, so they cannot use
