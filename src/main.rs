@@ -1287,6 +1287,12 @@ fn execute_command(
         return command_table::execute(command);
     }
     if command[0].eq_ignore_ascii_case(b"LATENCY") {
+        if command
+            .get(1)
+            .is_some_and(|name| name.eq_ignore_ascii_case(b"HISTOGRAM"))
+        {
+            return store.command_stats.histogram(&command[2..]);
+        }
         return store.latency.execute(command);
     }
     if command[0].eq_ignore_ascii_case(b"SLOWLOG") {
@@ -2032,7 +2038,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             authenticated = !store.auth.required();
             store
                 .command_stats
-                .record(&command, b"+RESET\r\n", started.elapsed());
+                .record(&command, b"+RESET\r\n", Some(started.elapsed()));
             if reply_enabled || replies_were_off {
                 subscription.write(b"+RESET\r\n")?;
             }
@@ -2050,7 +2056,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
         if command[0].eq_ignore_ascii_case(b"QUIT") {
             store
                 .command_stats
-                .record(&command, b"+OK\r\n", started.elapsed());
+                .record(&command, b"+OK\r\n", Some(started.elapsed()));
             // QUIT has arity -1 in Redis: extra arguments are ignored.
             if reply_enabled {
                 subscription.write(b"+OK\r\n")?;
@@ -2069,7 +2075,9 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                 subscription.change(&command)?;
             } else {
                 subscription.change(&command)?;
-                store.command_stats.record(&command, b"", started.elapsed());
+                store
+                    .command_stats
+                    .record(&command, b"", Some(started.elapsed()));
             }
             continue;
         }
@@ -2088,7 +2096,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                 started = Instant::now();
                 store
                     .command_stats
-                    .record(&command, &reply, started.elapsed());
+                    .record(&command, &reply, Some(started.elapsed()));
                 if reply_enabled {
                     subscription.write(&reply)?;
                 }
@@ -2292,7 +2300,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                             store.command_stats.record(
                                 &queued_command,
                                 &result,
-                                queued_started.elapsed(),
+                                Some(queued_started.elapsed()),
                             );
                             if session.reply_for(
                                 connection::Session::is_reply_action(&queued_command),
@@ -2403,9 +2411,9 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             // The wait inside a blocking command is not execution time, and the
             // two are not measured apart.
             let elapsed = if latency::is_blocking(&command) {
-                Duration::ZERO
+                None
             } else {
-                elapsed.unwrap_or_else(|| started.elapsed())
+                Some(elapsed.unwrap_or_else(|| started.elapsed()))
             };
             store.command_stats.record(&command, &response, elapsed);
         } else if response.starts_with(b"-") {

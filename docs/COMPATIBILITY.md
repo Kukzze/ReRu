@@ -25,7 +25,7 @@ tests; it does not certify complete compatibility with Redis.
 | Connection close | `QUIT` | Ignores extra arguments, replies OK, and closes the connection |
 | Authentication | `AUTH`, `ACL WHOAMI` | Startup-configured password for the default user, connection-local authentication and authenticated ReRu replication |
 | Configuration | `CONFIG GET`, `CONFIG SET`, [`CONFIG RESETSTAT`](https://redis.io/docs/latest/commands/config-resetstat/) | Runtime `maxmemory`, `maxmemory-policy`, `maxclients`, `latency-monitor-threshold`, `slowlog-log-slower-than`, and `slowlog-max-len`; GET also reports AOF enabled/fsync mode and configured RDB dir/dbfilename; RESETSTAT clears counters exposed by INFO and leaves the slowlog intact |
-| Observability | `INFO`, [`LATENCY LATEST`](https://redis.io/docs/latest/commands/latency-latest/), [`LATENCY HISTORY`](https://redis.io/docs/latest/commands/latency-history/), [`LATENCY RESET`](https://redis.io/docs/latest/commands/latency-reset/), [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/), [`SLOWLOG LEN`](https://redis.io/docs/latest/commands/slowlog-len/), [`SLOWLOG RESET`](https://redis.io/docs/latest/commands/slowlog-reset/) | Partial `memory`, `stats`, `clients`, `persistence`, `commandstats`, and `keyspace` INFO sections, which accept multiple sections and the `all`, `everything`, and `default` aliases (`INFO keyspace` reports `db0` with `keys`, `expires`, `avg_ttl`, and `subexpiry`); only the `command` latency event is implemented, blocking commands are excluded so wait time is not counted, same-second spikes merge by maximum, up to 160 recent samples are retained, and `LATENCY` commands are not monitored. Commands queued in `MULTI` are not timed individually; `EXEC` is measured as one command. The slowlog records the newest commands first, keeps at most `slowlog-max-len` entries, treats a negative `slowlog-log-slower-than` as disabled, and truncates entries to 32 arguments and 128 bytes per argument; `SLOWLOG GET` defaults to 10 entries and accepts `-1` for all. Blocking commands are not added to the slowlog and queued commands are not logged individually |
+| Observability | `INFO`, [`LATENCY LATEST`](https://redis.io/docs/latest/commands/latency-latest/), [`LATENCY HISTORY`](https://redis.io/docs/latest/commands/latency-history/), [`LATENCY RESET`](https://redis.io/docs/latest/commands/latency-reset/), [`LATENCY HISTOGRAM`](https://redis.io/docs/latest/commands/latency-histogram/), [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/), [`SLOWLOG LEN`](https://redis.io/docs/latest/commands/slowlog-len/), [`SLOWLOG RESET`](https://redis.io/docs/latest/commands/slowlog-reset/) | Partial `memory`, `stats`, `clients`, `persistence`, `commandstats`, `latencystats`, and `keyspace` INFO sections, which accept multiple sections and the `all`, `everything`, and `default` aliases (`INFO keyspace` reports `db0` with `keys`, `expires`, `avg_ttl`, and `subexpiry`); only the `command` latency event is implemented, blocking commands are excluded so wait time is not counted, same-second spikes merge by maximum, up to 160 recent samples are retained, and `LATENCY` commands are not monitored. Commands queued in `MULTI` are not timed individually; `EXEC` is measured as one command. `LATENCY HISTOGRAM` does not use that monitor: it is always on and counts queued commands one by one. The slowlog records the newest commands first, keeps at most `slowlog-max-len` entries, treats a negative `slowlog-log-slower-than` as disabled, and truncates entries to 32 arguments and 128 bytes per argument; `SLOWLOG GET` defaults to 10 entries and accepts `-1` for all. Blocking commands are not added to the slowlog and queued commands are not logged individually |
 | Server time | `TIME` | Epoch seconds and microseconds as RESP2 bulk strings |
 | Persistence | `SAVE`, `BGSAVE`, `LASTSAVE`, `DUMP`, `RESTORE`, `BGREWRITEAOF` | Initial Redis RDB interoperability; supported values, key expiry, checksums, REPLACE/ABSTTL; manual single-file AOF compaction |
 | Command introspection | [`COMMAND`](https://redis.io/docs/latest/commands/command/), `COMMAND COUNT`, `COMMAND INFO` | Lists ReRu's implemented command metadata, counts entries, or looks up names |
@@ -49,7 +49,7 @@ entries, and `COMMAND COUNT` counts those entries. Redis documents
 [`XINFO HELP`](https://redis.io/docs/latest/commands/xinfo-help/) return RESP2
 arrays of simple strings with ReRu's supported stream syntax.
 
-ReRu lists **273 commands and subcommands**. Of these, **267 match (58.2%)** the
+ReRu lists **274 commands and subcommands**. Of these, **268 match (58.4%)** the
 459 entries in the pinned Redis 8.10.2 command JSON inventory. The other six
 are vector commands absent from that inventory. This measures command names.
 Run
@@ -284,6 +284,29 @@ order. `usec` normally excludes waiting for the command gate and persistence, bu
 includes both for a non-blocking `XREAD` or `XREADGROUP`. Outside
 `MULTI`, commands that can block (`BLPOP`, `XREAD BLOCK`, and similar) add no
 `usec`, because ReRu does not separate their execution time from their wait.
+`INFO latencystats` reports
+`latency_percentiles_usec_<name>:p50=...,p99=...,p99.9=...` and is also left out
+of the default report.
+[`LATENCY HISTOGRAM`](https://redis.io/docs/latest/commands/latency-histogram/)
+gives the number of calls up to each bound in microseconds, for all commands or
+for the named ones, and lists a bound only where that number goes up. A container
+name such as `config` stands for its subcommands, and a name that is unknown or
+has no data is left out. Both read one histogram per command, filled with the
+times that `usec` adds up. Buckets and bounds are those of Redis 8.10.2: 128
+buckets for each power of two of nanoseconds, and a call over one second counts
+as one second. The 3,055 counters of a command take 24,440 bytes. They are
+allocated when it first runs, and `CONFIG RESETSTAT` clears them. The differences
+from Redis are:
+
+- Without names, and for a container, `LATENCY HISTOGRAM` sorts by name. Redis
+  uses the order of its hash table.
+- Outside `MULTI`, commands that can block are missing from both reports, for the
+  same reason that they add no `usec`.
+- A call under one microsecond keeps its nanoseconds, for example `0.401`. Redis
+  counts whole microseconds and shows it as `0.001`.
+- Tracking is always on and the percentiles are fixed. `latency-tracking` and
+  `latency-tracking-info-percentiles` are not `CONFIG` parameters.
+
 `INFO keyspace` reports database 0 in Redis 8.10.2's
 `db0:keys=...,expires=...,avg_ttl=...,subexpiry=...` format and omits the row
 when empty. It excludes expired keys and hashes whose fields have all expired,

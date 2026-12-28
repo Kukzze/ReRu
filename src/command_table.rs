@@ -127,6 +127,7 @@ const COMMANDS: &[&str] = &[
     "info",
     "keys",
     "lastsave",
+    "latency|histogram",
     "latency|history",
     "latency|latest",
     "latency|reset",
@@ -323,7 +324,7 @@ fn metadata(name: &str) -> Metadata {
         "restore" => -4,
         "zincrby" => 4,
         "client" | "config" | "acl" | "xgroup" | "xinfo" | "cluster" | "latency"
-        | "latency|reset" | "object" | "memory" | "slowlog" => -2,
+        | "latency|histogram" | "latency|reset" | "object" | "memory" | "slowlog" => -2,
         "client|unblock" => -3,
         "slowlog|get" => -2,
         "slowlog|len" | "slowlog|reset" => 2,
@@ -393,7 +394,7 @@ fn metadata(name: &str) -> Metadata {
         | "latency|latest" | "latency|reset" | "slowlog" | "slowlog|get" | "slowlog|len"
         | "slowlog|reset" | "xgroup" | "xinfo" | "lmpop" | "blmpop" | "zmpop" | "bzmpop"
         | "sintercard" | "sunioncard" | "sdiffcard" | "zintercard" | "zdiff" | "zinter"
-        | "zunion" | "memory" | "xgroup|help" | "xinfo|help" => (0, 0, 0),
+        | "zunion" | "memory" | "xgroup|help" | "xinfo|help" | "latency|histogram" => (0, 0, 0),
         "copy" | "rename" | "renamenx" | "smove" | "lmove" | "blmove" | "rpoplpush"
         | "brpoplpush" | "zrangestore" | "lcs" => (1, 2, 1),
         "geosearchstore" => (1, 2, 1),
@@ -817,6 +818,7 @@ mod tests {
             ("lcs", (-3, 1, 2, 1)),
             ("memory", (-2, 0, 0, 0)),
             ("memory|usage", (-3, 2, 2, 1)),
+            ("latency|histogram", (-2, 0, 0, 0)),
         ] {
             let actual = metadata(name);
             assert_eq!(
