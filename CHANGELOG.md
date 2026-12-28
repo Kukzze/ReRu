@@ -75,6 +75,11 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
   `VREM`, and exact `VSIM ... TRUTH`, including key expiry, transactions,
   maxmemory rollback, ReRu snapshot/AOF persistence and replication.
 
+- Added `VSETATTR` and `VGETATTR` to store and read one attribute per vector-set
+  member. The text is kept as sent, without a JSON check, as in Redis. Attributes
+  are part of ReRu snapshots, AOF files, replication and Cluster migration.
+  Older builds cannot read a snapshot that contains one.
+
 ### Fixed
 
 - The Docker image builds again. It had failed since the benchmark suite was
