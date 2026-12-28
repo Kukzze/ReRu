@@ -27,7 +27,7 @@ tests; it does not certify complete compatibility with Redis.
 | Configuration | `CONFIG GET`, `CONFIG SET`, [`CONFIG RESETSTAT`](https://redis.io/docs/latest/commands/config-resetstat/) | Runtime `maxmemory`, `maxmemory-policy`, `maxclients`, `latency-monitor-threshold`, `slowlog-log-slower-than`, and `slowlog-max-len`; GET also reports AOF enabled/fsync mode and configured RDB dir/dbfilename; RESETSTAT clears counters exposed by INFO and leaves the slowlog intact |
 | Observability | `INFO`, [`LATENCY LATEST`](https://redis.io/docs/latest/commands/latency-latest/), [`LATENCY HISTORY`](https://redis.io/docs/latest/commands/latency-history/), [`LATENCY RESET`](https://redis.io/docs/latest/commands/latency-reset/), [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/), [`SLOWLOG LEN`](https://redis.io/docs/latest/commands/slowlog-len/), [`SLOWLOG RESET`](https://redis.io/docs/latest/commands/slowlog-reset/) | Partial `memory`, `stats`, `clients`, `persistence`, `commandstats`, and `keyspace` INFO sections, which accept multiple sections and the `all`, `everything`, and `default` aliases (`INFO keyspace` reports `db0` with `keys`, `expires`, `avg_ttl`, and `subexpiry`); only the `command` latency event is implemented, blocking commands are excluded so wait time is not counted, same-second spikes merge by maximum, up to 160 recent samples are retained, and `LATENCY` commands are not monitored. Commands queued in `MULTI` are not timed individually; `EXEC` is measured as one command. The slowlog records the newest commands first, keeps at most `slowlog-max-len` entries, treats a negative `slowlog-log-slower-than` as disabled, and truncates entries to 32 arguments and 128 bytes per argument; `SLOWLOG GET` defaults to 10 entries and accepts `-1` for all. Blocking commands are not added to the slowlog and queued commands are not logged individually |
 | Server time | `TIME` | Epoch seconds and microseconds as RESP2 bulk strings |
-| Persistence | `SAVE`, `BGSAVE`, `LASTSAVE`, `DUMP`, `RESTORE`, `BGREWRITEAOF` | Initial Redis RDB interoperability; supported values, key expiry, checksums, REPLACE/ABSTTL; manual single-file AOF compaction |
+| Persistence | `SAVE`, `BGSAVE`, `LASTSAVE`, `DUMP`, `RESTORE`, `BGREWRITEAOF` | Initial Redis RDB interoperability; supported values, key and hash field expiry, checksums, REPLACE/ABSTTL; manual single-file AOF compaction |
 | Command introspection | [`COMMAND`](https://redis.io/docs/latest/commands/command/), `COMMAND COUNT`, `COMMAND INFO` | Lists ReRu's implemented command metadata, counts entries, or looks up names |
 | Two-node Cluster | `CLUSTER KEYSLOT`, `CLUSTER SHARDS`, `CLUSTER SLOTS`, `CLUSTER SETSLOT`, `ASKING`, `MIGRATE` | Manual slot migration and binary-safe ReRu-to-ReRu key transfer, ASK/MOVED/TRYAGAIN, persistent ownership with `--cluster-state`; no gossip or failover |
 
@@ -144,11 +144,9 @@ HSETEX support their Redis 8 expiry, persistence, and conditional options. A
 field's TTL is cleared by HSET/HMSET/HDEL and preserved by HINCRBY/HINCRBYFLOAT.
 Expired fields disappear on reads and through the background expiry worker,
 which indexes each hash by its next field deadline. Field deadlines survive ReRu
-snapshots, AOF replay and rewrite, and ReRu-to-ReRu replication. Redis RDB
-SAVE/BGSAVE and DUMP **reject hashes with live field TTLs** rather than silently
-dropping them; Redis RDB hash-field expiry encoding and RESTORE interoperability
-remain pending. Commands and error replies are covered by local integration tests
-and a Redis 8.10.2 differential test.
+snapshots, AOF replay and rewrite, ReRu-to-ReRu replication, and Redis RDB files
+and DUMP payloads in both directions. Commands and error replies are covered by
+local integration tests and a Redis 8.10.2 differential test.
 `SINTERCARD` supports multiple keys and `LIMIT`. `SPOP` and `SRANDMEMBER` use a
 randomized member order; a count above the set size returns the whole set, while
 repeating negative counts are capped at one million elements to bound
@@ -536,13 +534,21 @@ Behavior references: [XREADGROUP](https://redis.io/docs/latest/commands/xreadgro
   from a worker thread. A unique temporary file is synced and renamed over the
   destination only after complete encoding. `LASTSAVE` and `INFO persistence`
   report successful save time, in-progress state and last save status.
-- The RDB codec writes version 10 and accepts headers 6 through 15 only for
-  supported encodings: plain strings/lists/sets/hashes/binary-score sorted sets,
-  integer and LZF strings, intsets, hash/zset/set listpacks, and quicklist2
+- The RDB codec writes version 10, or 12 for hash field TTLs, and accepts
+  headers 6 through 15 only for supported encodings: plain
+  strings/lists/sets/hashes/binary-score sorted sets, integer and LZF strings,
+  intsets, hash/zset/set listpacks, hashes with field TTLs, and quicklist2
   lists. CRC64 is verified (zero file checksums are allowed by the format).
   Geo data and bitmaps round-trip through their underlying zsets and strings.
   Expiry is stored as an absolute timestamp; expired keys are omitted on load.
-- RDB streams, zipmaps/ziplists/old quicklists, textual-score zsets, field TTL,
+- Hashes with field TTLs are read from both Redis encodings (types 24 and 25)
+  and written as type 24 at any size. Redis picks its own encoding again when it
+  loads them. Such a file or DUMP payload has version 12 and needs Redis 7.4 or
+  newer; all others keep version 10. Expired fields are neither written nor
+  loaded, and a hash that has no other fields is left out. Field times above the
+  46-bit limit of `HPEXPIREAT` are refused, although Redis accepts up to 48 bits
+  in a payload.
+- RDB streams, zipmaps/ziplists/old quicklists, textual-score zsets,
   modules, functions, newer specialized types, and nonzero databases are not
   supported. Loading these fails explicitly. Saving a dataset containing a
   stream fails without replacing the existing file. Header acceptance does not
@@ -808,11 +814,13 @@ Without the environment variable, that test skips its comparisons. The pinned
 8.10.2 release and a much broader behavior corpus still need verification.
 
 RDB integration tests cover save/restart, background saving, binary data,
-TTL, invalid checksums, failed replacement, WATCH, transactions, OOM rollback,
-and AOF restart. With `RERU_REDIS_REFERENCE_PORT` set, the RDB suite exchanges
+key and field TTL, damaged payloads, invalid checksums, failed replacement,
+WATCH, transactions, OOM rollback, and AOF restart. With
+`RERU_REDIS_REFERENCE_PORT` set, the RDB suite exchanges
 DUMP payloads with Redis 7.0.15, including compressed and integer strings,
-quicklist2, intset, hash listpack and sorted-set listpack encodings. Without
-that variable, this reference-dependent test also skips comparisons.
+quicklist2, intset, hash listpack and sorted-set listpack encodings. Hashes with
+field TTLs need Redis 7.4 or newer and are compared with 8.10.2. Without
+that variable, these reference-dependent tests also skip comparisons.
 `scripts/test_rdb_interop.py` additionally creates dedicated temporary servers,
 exchanges complete RDB files in both directions, and runs `redis-check-rdb`.
 Run instructions are in [interoperability testing](INTEROP_TESTING.md).
@@ -871,8 +879,7 @@ Additional sorted-set and bitmap commands, geo indexing, newer stream features,
 sharded Pub/Sub, scripting, broader command options, full Redis RDB/AOF, PSYNC,
 multi-user ACLs, TLS, RESP3, dynamic cluster/failover, Redis-exact eviction internals, bounded resource usage and performance engineering
 remain.
-Redis RDB hash-field expiry and broader hash, list and set command options are
-also pending.
+Broader hash, list and set command options are also pending.
 
 Behavior references: [HSET](https://redis.io/docs/latest/commands/hset/),
 [HINCRBY](https://redis.io/docs/latest/commands/hincrby/),
