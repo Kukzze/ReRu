@@ -58,6 +58,9 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
   `VREM`, and exact `VSIM ... TRUTH`, including key expiry, transactions,
   maxmemory rollback, ReRu snapshot/AOF persistence and replication.
 
+- Added `CONFIG GET` support for reporting the actual bound address (`bind`)
+  and port (`port`), including OS-assigned ephemeral ports.
+
 ### Fixed
 
 - Keyspace `SCAN` no longer sorts the whole keyspace per page or skips stable
