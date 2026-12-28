@@ -128,12 +128,13 @@ decimal, hexadecimal or infinite. Any other element fails the command, even one
 that `LIMIT` leaves out. Equal numbers such as `1` and `1.0` are ordered by
 their bytes. `ALPHA` compares bytes, like Redis with `LC_COLLATE=C`; other
 collations are not supported. As in Redis, a zero byte ends that comparison when
-the result is returned and not stored, and strings of a list that tie this way
-stay in list order. Redis has no fixed order for such ties in sets and sorted
-sets, where ReRu compares the remaining bytes. `SORT` counts as a write even
-without `STORE`, so a read-only replica refuses it and runs `SORT_RO`. Above
-`maxmemory` Redis refuses every `SORT`; ReRu refuses only a `STORE` that would
-grow the dataset.
+the result is returned and not stored. Strings of a list that tie this way stay
+in list order, as in the default Redis image; Redis on macOS and in the Alpine
+image orders them differently. Redis has no fixed order for such ties in sets
+and sorted sets, where ReRu compares the remaining bytes. `SORT` counts as a
+write even without `STORE`, so a read-only replica refuses it and runs
+`SORT_RO`. Above `maxmemory` Redis refuses every `SORT`; ReRu refuses only a
+`STORE` that would grow the dataset.
 
 Outside MULTI, `SORT` holds the command gate to copy the elements and to write
 the `STORE` list, but not while it sorts, so other clients are served meanwhile.
