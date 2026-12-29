@@ -77,6 +77,9 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
   `VREM`, and exact `VSIM ... TRUTH`, including key expiry, transactions,
   maxmemory rollback, ReRu snapshot/AOF persistence and replication.
 
+- Added `CONFIG GET` support for reporting the actual bound address (`bind`)
+  and port (`port`), including OS-assigned ephemeral ports.
+
 ### Fixed
 
 - The Docker image builds again. It had failed since the benchmark suite was
