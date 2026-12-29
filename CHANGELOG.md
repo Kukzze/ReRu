@@ -17,9 +17,14 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
   changed keys. Primary and replica must both use the new `RERUREP2` format.
 - `SET` under `noeviction` checks growth before writing and avoids cloning the
   dataset. Overwrites that do not grow the dataset also skip the full estimate.
+- `XREAD`, `XREADGROUP`, `XTRIM`, `SCAN`, and `BITCOUNT` return the argument-count
+  error only when a call breaks the arity in `COMMAND INFO`. A valid count with
+  an invalid option now returns `ERR syntax error`, as Redis does.
 
 ### Added
 
+- Added nonblocking `LMOVEM` for atomic batch moves between lists, with
+  `COUNT`, `EXACTLY`, `OBO` and `BULK`. `BLMOVEM` is not implemented.
 - Added `SORT` and `SORT_RO` for lists, sets and sorted sets with `ASC`, `DESC`,
   `ALPHA` and `LIMIT`, and `SORT ... STORE`. Other clients are served while a
   large key is being sorted. `BY` and `GET` return an explicit error.
@@ -77,6 +82,9 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 - Added bounded Q8/FP32 vector sets with `VADD`, `VCARD`, `VDIM`, `VEMB`,
   `VREM`, and exact `VSIM ... TRUTH`, including key expiry, transactions,
   maxmemory rollback, ReRu snapshot/AOF persistence and replication.
+
+- Added `CONFIG GET` support for reporting the actual bound address (`bind`)
+  and port (`port`), including OS-assigned ephemeral ports.
 
 ### Fixed
 
