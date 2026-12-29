@@ -17,9 +17,14 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
   changed keys. Primary and replica must both use the new `RERUREP2` format.
 - `SET` under `noeviction` checks growth before writing and avoids cloning the
   dataset. Overwrites that do not grow the dataset also skip the full estimate.
+- `XREAD`, `XREADGROUP`, `XTRIM`, `SCAN`, and `BITCOUNT` return the argument-count
+  error only when a call breaks the arity in `COMMAND INFO`. A valid count with
+  an invalid option now returns `ERR syntax error`, as Redis does.
 
 ### Added
 
+- Added nonblocking `LMOVEM` for atomic batch moves between lists, with
+  `COUNT`, `EXACTLY`, `OBO` and `BULK`. `BLMOVEM` is not implemented.
 - Added `XGROUP HELP` and `XINFO HELP`, listing the stream syntax ReRu supports.
 - Added the `commandstats` section to `INFO`, with calls, execution time,
   rejected calls and failed calls per command and subcommand. It is included in
@@ -75,6 +80,8 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
   `VREM`, and exact `VSIM ... TRUTH`, including key expiry, transactions,
   maxmemory rollback, ReRu snapshot/AOF persistence and replication.
 
+- Added `CONFIG GET` support for reporting the actual bound address (`bind`)
+  and port (`port`), including OS-assigned ephemeral ports.
 - Added `VSETATTR` and `VGETATTR` to store and read one attribute per vector-set
   member. The text is kept as sent, without a JSON check, as in Redis. Attributes
   are part of ReRu snapshots, AOF files, replication and Cluster migration.
