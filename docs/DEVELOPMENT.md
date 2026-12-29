@@ -106,6 +106,71 @@ make redis-stop
 See [`docs/INTEROP_TESTING.md`](INTEROP_TESTING.md) for the RDB and AOF file
 exchange scripts.
 
+## What CI checks
+
+Every pull request runs these jobs from `.github/workflows/ci.yml`:
+
+| Job | What it checks |
+| --- | --- |
+| Test | Build and tests on Linux, macOS and Windows |
+| Format and lint | `rustfmt` and Clippy with warnings denied |
+| Minimum supported Rust | Type check on Rust 1.88 |
+| Rustdoc | Documentation builds without warnings |
+| Benchmark smoke | The benchmarks still run |
+| Compare with Redis | Exact replies, and RDB and AOF exchange, against Redis 8.10.2 |
+| Dependencies | Allowed runtime crates, their licences and security advisories (`deny.toml`). A weekly audit also covers development crates |
+| Workflows and scripts | Workflow lint and security, and Python type checks |
+| Fuzz the RESP parser | Saved inputs, then 60 seconds of fuzzing |
+| Docker image | The image builds and answers `PING` |
+
+`CI passed` succeeds only when all of them do. It is the one check that branch
+protection requires.
+
+The rules for merging into `main` are in `.github/rulesets/main.json`. GitHub
+does not read that file by itself. A repository administrator imports it under
+**Settings > Rules > Rulesets > New ruleset > Import a ruleset**, and imports it
+again after a change.
+
+## Core command benchmarks
+
+Run the benchmarks from the repository root with a stable Rust toolchain.
+
+```sh
+cargo bench --locked --bench core
+```
+
+The suite starts an optimized ReRu process on a loopback port and measures
+one RESP request and reply at a time over a reused TCP connection.
+`SET` overwrites a 64-byte value and `GET` reads it. The list, sorted set,
+and stream start with 128 entries. `LRANGE` and `ZRANGE` return 32 entries.
+`RPUSH`, `ZADD`, and `XADD` insert one entry per iteration, and the harness
+removes it outside the timed section so collection size stays bounded.
+Server startup, seeding, and reply assertions also run outside the timed sections.
+
+Save a baseline and compare a second branch from the same checkout. Both
+branches need the same benchmark workload and toolchain.
+
+```sh
+git switch main
+cargo bench --locked --bench core -- --save-baseline main
+git switch your-branch
+cargo bench --locked --bench core -- --baseline main
+```
+
+Use the same machine and benchmark options for both runs, and wait for other
+builds and tests to finish before measuring. On Linux, running both commands
+with the same CPU affinity (for example, `taskset -c 3 cargo bench ...`) can
+reduce scheduling variance. Criterion prints a time interval per command and
+a percentage change against the saved baseline.
+A lower time is faster. Repeat the runs if the intervals overlap or the
+reported change varies between runs. Results are saved under
+`target/criterion` by default. These measurements describe serial loopback
+latency, including client encoding and reply parsing.
+[Criterion command-line documentation](https://bheisler.github.io/criterion.rs/book/user_guide/command_line_options.html)
+
+CI runs `cargo bench --locked --bench core -- --test` to exercise every
+benchmark and check its replies. The smoke job has no timing thresholds.
+
 ## Troubleshooting
 
 **`package reru requires rustc 1.88`**

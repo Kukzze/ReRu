@@ -7,10 +7,11 @@ tests; it does not certify complete compatibility with Redis.
 
 | Area | Commands | Current scope |
 | --- | --- | --- |
-| Connection | `PING`, `ECHO`, `HELLO`, `SELECT`, `RESET`, `CLIENT ID`, `CLIENT SETNAME`, `CLIENT GETNAME`, `CLIENT SETINFO`, `CLIENT INFO`, `CLIENT KILL`, `CLIENT LIST`, `CLIENT REPLY`, `CLIENT UNBLOCK` | RESP2 handshake, optional inline authentication/name, database 0 selection, live connection listing, targeted disconnects, release of blocked clients by ID with the timeout or error reason, reply suppression and context reset |
+| Sparse arrays | `ARSET`, `ARMSET`, `ARGET`, `ARMGET`, `ARDEL`, `ARDELRANGE`, `ARLEN`, `ARCOUNT`, `ARNEXT`, `ARSEEK`, `ARINSERT`, `ARRING`, `ARGETRANGE`, `ARSCAN`, `ARLASTITEMS`, `AROP`, `ARGREP`, `ARINFO` | Binary-safe sparse positions, independent insertion cursor, ring resizing, ranges, scanning, numeric/bitwise aggregates and text predicates |
+| Connection | `PING`, `ECHO`, `HELLO`, `SELECT`, `RESET`, `CLIENT HELP`, `CLIENT ID`, `CLIENT SETNAME`, `CLIENT GETNAME`, `CLIENT SETINFO`, `CLIENT INFO`, `CLIENT KILL`, `CLIENT LIST`, `CLIENT REPLY`, `CLIENT UNBLOCK` | RESP2 handshake, optional inline authentication/name, database 0 selection, live connection listing, targeted disconnects, release of blocked clients by ID with the timeout or error reason, reply suppression and context reset |
 | Strings/cache | `SET`, `GET`, `INCR`, `GETEX`, `GETDEL`, `MGET`, `MSET`, `MSETNX`, `APPEND`, `STRLEN`, `SETNX`, `SETEX`, `PSETEX`, `GETSET`, `INCRBY`, `INCRBYFLOAT`, `DECR`, `DECRBY`, `GETRANGE`, `SUBSTR`, `SETRANGE`, `LCS` | Binary values; SET NX/XX/GET/EX/PX/EXAT/PXAT/KEEPTTL; GETEX expiry/PERSIST; multi-key access, numeric arithmetic and byte ranges; longest common subsequence with LEN/IDX/MINMATCHLEN/WITHMATCHLEN |
 | Lists | `RPUSH`, `LPUSH`, `LPUSHX`, `RPUSHX`, `LRANGE`, `LLEN`, `LINDEX`, `LSET`, `LINSERT`, `LTRIM`, `LREM`, `LPOS`, `LPOP`, `RPOP`, `RPOPLPUSH`, `LMOVE`, `BLPOP`, `BRPOP`, `BLMOVE`, `BRPOPLPUSH`, `LMPOP`, `BLMPOP` | Multiple elements, negative indexes, edits, moves, position search, single/multi-key blocking pops and moves with timeout |
-| Streams | `XADD`, `XRANGE`, `XREVRANGE`, `XREAD`, `XLEN`, `XDEL`, `XTRIM`, `XGROUP CREATE`, `XGROUP SETID`, `XGROUP DESTROY`, `XGROUP CREATECONSUMER`, `XGROUP DELCONSUMER`, `XREADGROUP`, `XACK`, `XPENDING`, `XCLAIM`, `XAUTOCLAIM`, `XINFO GROUPS`, `XINFO CONSUMERS`, `XINFO STREAM`, `XSETID` | IDs, ranges, deletion, exact trimming, blocking reads, consumer groups, pending entries, acknowledgement, claiming and diagnostics; XADD NOMKSTREAM/MAXLEN/MINID. XRANGE with COUNT 0 or a negative count returns a null array for an existing stream and an empty array for a missing key; XREAD/XREADGROUP treat COUNT 0 or a negative count as unlimited |
+| Streams | `XADD`, `XRANGE`, `XREVRANGE`, `XREAD`, `XLEN`, `XDEL`, `XTRIM`, `XGROUP CREATE`, `XGROUP SETID`, `XGROUP DESTROY`, `XGROUP CREATECONSUMER`, `XGROUP DELCONSUMER`, `XREADGROUP`, `XACK`, `XPENDING`, `XCLAIM`, `XAUTOCLAIM`, `XINFO GROUPS`, `XINFO CONSUMERS`, `XINFO STREAM`, `XSETID`, `XGROUP HELP`, `XINFO HELP` | IDs, ranges, deletion, exact trimming, blocking reads, consumer groups, pending entries, acknowledgement, claiming and diagnostics; XADD NOMKSTREAM/MAXLEN/MINID. XRANGE with COUNT 0 or a negative count returns a null array for an existing stream and an empty array for a missing key; XREAD/XREADGROUP treat COUNT 0 or a negative count as unlimited |
 | Hashes | `HSET`, `HMSET`, `HSETNX`, `HGET`, `HGETDEL`, `HMGET`, `HGETALL`, `HDEL`, `HEXISTS`, `HLEN`, `HKEYS`, `HVALS`, `HINCRBY`, `HINCRBYFLOAT`, `HSTRLEN`, `HRANDFIELD`, `HSCAN`, `HEXPIRE`, `HPEXPIRE`, `HEXPIREAT`, `HPEXPIREAT`, `HTTL`, `HPTTL`, `HEXPIRETIME`, `HPEXPIRETIME`, `HPERSIST`, `HGETEX`, `HSETEX` | Binary fields/values, multiple field updates, missing-field nil replies, increments, cursor iteration, per-field expiry and conditional TTL changes; HSETEX/HGETEX/HEXPIRE accept options before or after FIELDS, field deadlines use Redis's 46-bit millisecond cap, HTTL rounds up, and HEXPIRETIME rounds the absolute second up |
 | Sets | `SADD`, `SREM`, `SISMEMBER`, `SMISMEMBER`, `SMEMBERS`, `SCARD`, `SMOVE`, `SPOP`, `SRANDMEMBER`, `SUNION`, `SUNIONCARD`, `SINTER`, `SINTERCARD`, `SDIFF`, `SDIFFCARD`, `SUNIONSTORE`, `SINTERSTORE`, `SDIFFSTORE`, `SSCAN` | Binary members, deduplication, membership, cardinality, random selection, atomic moves, set algebra and cursor iteration; exact SINTERCARD/SUNIONCARD/SDIFFCARD with LIMIT |
 | Sorted sets | `ZADD`, `ZINCRBY`, `ZCARD`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZRANGE`, `ZREVRANGE`, `ZRANGESTORE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZRANGEBYLEX`, `ZREVRANGEBYLEX`, `ZCOUNT`, `ZLEXCOUNT`, `ZREM`, `ZREMRANGEBYSCORE`, `ZREMRANGEBYRANK`, `ZREMRANGEBYLEX`, `ZMSCORE`, `ZSCAN`, `ZPOPMIN`, `ZPOPMAX`, `ZMPOP`, `BZMPOP`, `BZPOPMIN`, `BZPOPMAX`, `ZUNION`, `ZUNIONSTORE`, `ZINTER`, `ZINTERSTORE`, `ZDIFF`, `ZDIFFSTORE`, `ZINTERCARD` | Score-ordered members, rank, score and lex ranges, ZADD NX/XX/GT/LT/CH/INCR, cursor iteration, range removal, ordered and multi-key blocking pops, weighted algebra and destination storing |
@@ -24,7 +25,7 @@ tests; it does not certify complete compatibility with Redis.
 | Connection close | `QUIT` | Ignores extra arguments, replies OK, and closes the connection |
 | Authentication | `AUTH`, `ACL WHOAMI` | Startup-configured password for the default user, connection-local authentication and authenticated ReRu replication |
 | Configuration | `CONFIG GET`, `CONFIG SET`, [`CONFIG RESETSTAT`](https://redis.io/docs/latest/commands/config-resetstat/) | Runtime `maxmemory`, `maxmemory-policy`, `maxclients`, `latency-monitor-threshold`, `slowlog-log-slower-than`, and `slowlog-max-len`; GET also reports AOF enabled/fsync mode, configured RDB dir/dbfilename, actual bound address through `bind`, and actual bound port through `port` (including OS-assigned ephemeral ports); `bind` and `port` are read-only at runtime; RESETSTAT clears counters exposed by INFO and leaves the slowlog intact |
-| Observability | `INFO`, [`LATENCY LATEST`](https://redis.io/docs/latest/commands/latency-latest/), [`LATENCY HISTORY`](https://redis.io/docs/latest/commands/latency-history/), [`LATENCY RESET`](https://redis.io/docs/latest/commands/latency-reset/), [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/), [`SLOWLOG LEN`](https://redis.io/docs/latest/commands/slowlog-len/), [`SLOWLOG RESET`](https://redis.io/docs/latest/commands/slowlog-reset/) | Partial `memory`, `stats`, `clients`, `persistence`, and `keyspace` INFO sections, which accept multiple sections and the `all`, `everything`, and `default` aliases (`INFO keyspace` reports `db0` with `keys`, `expires`, `avg_ttl`, and `subexpiry`); only the `command` latency event is implemented, blocking commands are excluded so wait time is not counted, same-second spikes merge by maximum, up to 160 recent samples are retained, and `LATENCY` commands are not monitored. Commands queued in `MULTI` are not timed individually; `EXEC` is measured as one command. The slowlog records the newest commands first, keeps at most `slowlog-max-len` entries, treats a negative `slowlog-log-slower-than` as disabled, and truncates entries to 32 arguments and 128 bytes per argument; `SLOWLOG GET` defaults to 10 entries and accepts `-1` for all. Blocking commands are not added to the slowlog and queued commands are not logged individually |
+| Observability | `INFO`, [`LATENCY LATEST`](https://redis.io/docs/latest/commands/latency-latest/), [`LATENCY HISTORY`](https://redis.io/docs/latest/commands/latency-history/), [`LATENCY RESET`](https://redis.io/docs/latest/commands/latency-reset/), [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/), [`SLOWLOG LEN`](https://redis.io/docs/latest/commands/slowlog-len/), [`SLOWLOG RESET`](https://redis.io/docs/latest/commands/slowlog-reset/) | Partial `memory`, `stats`, `clients`, `persistence`, `commandstats`, and `keyspace` INFO sections, which accept multiple sections and the `all`, `everything`, and `default` aliases (`INFO keyspace` reports `db0` with `keys`, `expires`, `avg_ttl`, and `subexpiry`); only the `command` latency event is implemented, blocking commands are excluded so wait time is not counted, same-second spikes merge by maximum, up to 160 recent samples are retained, and `LATENCY` commands are not monitored. Commands queued in `MULTI` are not timed individually; `EXEC` is measured as one command. The slowlog records the newest commands first, keeps at most `slowlog-max-len` entries, treats a negative `slowlog-log-slower-than` as disabled, and truncates entries to 32 arguments and 128 bytes per argument; `SLOWLOG GET` defaults to 10 entries and accepts `-1` for all. Blocking commands are not added to the slowlog and queued commands are not logged individually |
 | Server time | `TIME` | Epoch seconds and microseconds as RESP2 bulk strings |
 | Persistence | `SAVE`, `BGSAVE`, `LASTSAVE`, `DUMP`, `RESTORE`, `BGREWRITEAOF` | Initial Redis RDB interoperability; supported values, key expiry, checksums, REPLACE/ABSTTL; manual single-file AOF compaction |
 | Command introspection | [`COMMAND`](https://redis.io/docs/latest/commands/command/), `COMMAND COUNT`, `COMMAND INFO` | Lists ReRu's implemented command metadata, counts entries, or looks up names |
@@ -44,7 +45,11 @@ entries, and `COMMAND COUNT` counts those entries. Redis documents
 [`COMMAND COUNT`](https://redis.io/docs/latest/commands/command-count/), and
 [`COMMAND INFO`](https://redis.io/docs/latest/commands/command-info/).
 
-ReRu lists **252 commands and subcommands**. Of these, **246 match (53.6%)** the
+[`XGROUP HELP`](https://redis.io/docs/latest/commands/xgroup-help/) and
+[`XINFO HELP`](https://redis.io/docs/latest/commands/xinfo-help/) return RESP2
+arrays of simple strings with ReRu's supported stream syntax.
+
+ReRu lists **273 commands and subcommands**. Of these, **267 match (58.2%)** the
 459 entries in the pinned Redis 8.10.2 command JSON inventory. The other six
 are vector commands absent from that inventory. This measures command names.
 Run
@@ -56,15 +61,49 @@ within those entries remain unsupported.
 the popped members in left or right pop order. `BLMOVE` and `BRPOPLPUSH` move
 one element atomically and block on a missing source. Timeout `0` waits
 indefinitely outside transactions; inside MULTI/EXEC these commands return
-immediately. Waiting clients do not yet have Redis's FIFO ordering guarantee.
+immediately. Blocking list operations share a FIFO queue per key. The oldest
+eligible waiter gets the first turn, including when clients use different
+blocking commands on the same key.
 `ZMPOP`, `BZMPOP`, `BZPOPMIN`, and `BZPOPMAX` similarly choose the first
 nonempty sorted-set key, pop in score order, and delete an emptied key.
-Blocking forms wait for another write and return immediately inside MULTI/EXEC.
+Blocking forms share FIFO ordering per sorted-set key and return immediately
+inside MULTI/EXEC. Waiters leave the queue on completion, timeout, disconnect,
+or `CLIENT UNBLOCK`. `INFO clients` includes the current `blocked_clients` count.
+A client that disconnects while blocked takes no data, and commands it sent
+during the wait do not run. This holds for up to about 1 MiB sent during the
+wait. Beyond that, ReRu does not see the disconnect until the wait ends, so the
+client can still take data and its commands can run.
 A type change on a watched key does not wake a blocked list or XREAD client;
 only a value of the expected type does. Once data is available, the scan still
 reports WRONGTYPE when an earlier key in the list has another type, and XREAD
 reports it when any stream has another type. An existing wrong type errors on
 the first call.
+
+Sparse arrays store only occupied binary-safe positions. `ARLEN` follows the
+highest occupied index, `ARCOUNT` counts occupied positions, and `ARNEXT`
+tracks an independent cursor. `ARSET` and `ARMSET` do not move that cursor.
+Indices from 0 through 2^64-2 are supported, and `ARSEEK` accepts 2^64-1 to
+exhaust insertion. Large unsigned reply values use bulk strings as in Redis.
+Range endpoints are inclusive, and reversed endpoints reverse read order.
+`ARGETRANGE` rejects more than 1,000,000 positions. `ARSCAN` visits occupied
+positions with optional `LIMIT`. Rings rotate and resize occupied positions
+without allocating holes. Removing the last element removes its key.
+
+`AROP` supports `SUM`, `MIN`, `MAX`, `AND`, `OR`, `XOR`, `MATCH` and `USED`.
+Numeric conversion skips strings of 5120 bytes or more, matching Redis.
+`ARGREP` supports `EXACT`, substring `MATCH`, `GLOB`, `AND`/`OR`, `NOCASE`,
+`LIMIT` and `WITHVALUES`. The `RE` predicate explicitly errors, pending a
+regular-expression implementation and dependency decision. `ARINFO` reports
+Redis's count, length and cursor fields. Its allocation fields use logical
+per-position accounting (`slice-size` 1), and differ from Redis's
+adaptive slice directory. `ARINFO FULL` explicitly errors.
+
+Arrays participate in key TTL, COPY/RENAME, WATCH/MULTI, noeviction rollback,
+ReRu snapshots and AOF rewrite/reload, replica updates and Cluster migration.
+Redis RDB array encoding (type 28) is explicitly rejected on import, RESTORE,
+DUMP and SAVE/BGSAVE. This implementation does not claim array RDB
+interoperability. `tests/arrays.rs` covers exact RESP and lifecycle behavior,
+with Redis 8.10.2 differential checks enabled by `RERU_REDIS_REFERENCE_PORT`.
 
 Geo search scans the sorted set, then filters and sorts candidates. This is
 slower than Redis's geohash-area query for large datasets. Coordinates are
@@ -232,6 +271,19 @@ This differs from Redis's sampled active-expiry algorithm.
 `INFO memory` exposes `reru_retained_keys` (including expired entries not yet
 reclaimed) and `reru_expiry_index_keys`. `INFO stats` exposes
 `reru_active_expired_keys`, counting only keys physically removed by the worker.
+`INFO commandstats` reports
+`cmdstat_<name>:calls=...,usec=...,usec_per_call=...,rejected_calls=...,failed_calls=...`
+for each command used since startup or the last `CONFIG RESETSTAT`, using
+`parent|subcommand` names. As in Redis, it appears in `INFO all` and
+`INFO everything` but not in the default report. `rejected_calls` counts commands
+refused before they run, such as a wrong argument count, `NOAUTH`, `READONLY`,
+`OOM` or a Cluster redirect; `failed_calls` counts commands that ran and returned
+an error. Queued commands count when `EXEC` runs them. Unknown commands and
+subcommands have no row. Rows are sorted by name, while Redis does not define an
+order. `usec` normally excludes waiting for the command gate and persistence, but
+includes both for a non-blocking `XREAD` or `XREADGROUP`. Outside
+`MULTI`, commands that can block (`BLPOP`, `XREAD BLOCK`, and similar) add no
+`usec`, because ReRu does not separate their execution time from their wait.
 `INFO keyspace` reports database 0 in Redis 8.10.2's
 `db0:keys=...,expires=...,avg_ttl=...,subexpiry=...` format and omits the row
 when empty. It excludes expired keys and hashes whose fields have all expired,
@@ -294,7 +346,10 @@ after a server restart or when switching servers.
 
 Sorted sets keep a member lookup map and a score-ordered index. Score changes
 update both indexes. Rank lookup is still linear in the number of members;
-range scans advance through the ordered index. `ZRANGE` supports rank indexes,
+range scans advance through the ordered index. `ZRANK` and `ZREVRANK` accept
+`WITHSCORE` and return the integer rank and bulk-string score in a two-element
+array. A missing key or member returns a null array with `WITHSCORE` and a null
+bulk string without it. `ZRANGE` supports rank indexes,
 `BYSCORE`, `BYLEX`, `REV`, `WITHSCORES`, and `LIMIT` on applicable ranges.
 `ZRANGESTORE` reuses that selection, replaces the destination with the result,
 clears its TTL, and deletes it when nothing matches. `LIMIT` without `BYSCORE` or
@@ -453,8 +508,9 @@ Trimming does not advance the maximum explicitly deleted ID.
 
 Group writes participate in transactions, WATCH, memory limits, snapshots, AOF
 and ReRu replication. BLOCK is ignored inside EXEC. Competing consumers receive
-distinct new entries. Closed blocking clients do not claim subsequent entries;
-FIFO waiter order remains pending. Group delivery is a mutation and is rejected
+distinct new entries in FIFO order per stream and group. Blocking XREAD
+readers get their turn when an entry follows their requested ID, and each
+eligible reader can receive the same entry. Group delivery is a mutation and is rejected
 on read-only replicas.
 New stream snapshot metadata preserves groups, ownership, retry counts and
 consumer/delivery timestamps. Old snapshots load without groups and approximate
@@ -582,6 +638,11 @@ not implement yet. AUTH default password and SETNAME options are
 supported. All options are validated before authentication/name changes; failed
 credentials preserve an existing authenticated session. `HELLO 3` returns NOPROTO
 without changing authentication or the protocol. RESP3 remains unimplemented.
+
+`CLIENT HELP` returns a RESP2 array of help strings for the connection
+subcommands supported by ReRu. It documents the legacy address and filter
+forms of `CLIENT KILL`, including combinable ID, ADDR and SKIPME filters,
+and the supported `CLIENT LIST` ID and TYPE filters.
 
 `CLIENT ID` identifies the socket until disconnect, including across RESET.
 GETNAME returns nil when unnamed; SETNAME with an empty value clears the name.
@@ -809,7 +870,7 @@ Behavior references: [cluster specification](https://redis.io/docs/latest/operat
 Additional sorted-set and bitmap commands, geo indexing, newer stream features,
 sharded Pub/Sub, scripting, broader command options, full Redis RDB/AOF, PSYNC,
 multi-user ACLs, TLS, RESP3, dynamic cluster/failover, Redis-exact eviction internals, bounded resource usage and performance engineering
-remain. Blocking clients do not yet receive Redis's FIFO waiter guarantees.
+remain.
 Redis RDB hash-field expiry and broader hash, list and set command options are
 also pending.
 
