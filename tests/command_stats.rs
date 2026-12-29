@@ -458,8 +458,14 @@ fn counters_match_redis_reference() {
         &[b"config", b"config|get", b"acl", b"get|"],
         &[b"nope"],
     ] {
-        let found = histogram(&mut ours, names);
-        assert_eq!(found, histogram(&mut redis, names), "{names:?}");
+        // Redis lists the subcommands of a command in hash order, and that is a
+        // new one every time it starts.
+        let sorted = |mut rows: Vec<String>| {
+            rows.sort();
+            rows
+        };
+        let found = sorted(histogram(&mut ours, names));
+        assert_eq!(found, sorted(histogram(&mut redis, names)), "{names:?}");
     }
     // Redis lists all commands in hash order, and only Redis times BLPOP
     // outside MULTI.
