@@ -50,17 +50,34 @@ jobs:
               $exe = $using:testExe
               $name = $using:test
               $failures = 0
+              $firstFailure = ""
 
               for ($i = 1; $i -le 250; $i++) {
-                & $exe $name --exact *> $null
-                if ($LASTEXITCODE -ne 0) { $failures++ }
+                $output = & $exe $name --exact 2>&1 | Out-String
+                if ($LASTEXITCODE -ne 0) {
+                  $failures++
+                  if (-not $firstFailure) {
+                    $firstFailure = "Iteration $i`n$output"
+                  }
+                }
               }
 
-              [pscustomobject]@{ Worker = $_; Failures = $failures }
+              [pscustomobject]@{
+                Worker = $_
+                Failures = $failures
+                FirstFailure = $firstFailure
+              }
             } -ThrottleLimit 24
 
             $totalFailures = ($results | Measure-Object Failures -Sum).Sum
             if ($totalFailures -gt 0) {
+              $results |
+                Where-Object { $_.Failures -gt 0 } |
+                Select-Object -First 5 |
+                ForEach-Object {
+                  Write-Host "Worker $($_.Worker): $($_.Failures) failures"
+                  Write-Host $_.FirstFailure
+                }
               throw "$test had $totalFailures failures"
             }
 
