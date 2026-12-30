@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - investigate/issue-286-windows
+  push:
+    branches:
+      - investigate/issue-286-windows
   workflow_dispatch:
 
 permissions:
