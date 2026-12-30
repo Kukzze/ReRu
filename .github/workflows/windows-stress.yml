@@ -26,7 +26,7 @@ jobs:
       - name: Run stress tests
         shell: pwsh
         run: |
-          $testExe = Get-ChildItem target/debug/deps -Recurse -Filter "blocking_disconnect-*.exe" |
+          $testExe = Get-ChildItem target -Recurse -Filter "blocking_disconnect-*.exe" |
             Select-Object -First 1 -ExpandProperty FullName
 
           if (-not $testExe) {
