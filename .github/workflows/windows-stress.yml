@@ -36,6 +36,21 @@ jobs:
           "TEST_EXE=$($artifact.executable)" | Out-File $env:GITHUB_ENV -Append
           Write-Host "Found test executable: $($artifact.executable)"
 
+      - name: Inspect Windows TCP port configuration
+        shell: pwsh
+        run: |
+          Write-Host "===== IPv4 DYNAMIC TCP PORT RANGE ====="
+          netsh int ipv4 show dynamicport tcp
+
+          Write-Host "===== IPv6 DYNAMIC TCP PORT RANGE ====="
+          netsh int ipv6 show dynamicport tcp
+
+          Write-Host "===== TCP CONNECTION STATES ====="
+          Get-NetTCPConnection |
+            Group-Object State |
+            Select-Object Name, Count |
+            Format-Table -AutoSize
+
       - name: Run stress tests
         shell: pwsh
         run: |
