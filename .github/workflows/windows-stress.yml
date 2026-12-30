@@ -1,6 +1,9 @@
 name: Issue 286 Windows Stress Test
 
 on:
+  push:
+    branches:
+      - investigate/issue-286-windows
   workflow_dispatch:
 
 permissions:
