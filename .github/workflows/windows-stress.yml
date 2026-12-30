@@ -1,0 +1,100 @@
+name: Issue 286 Windows Stress Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - investigate/issue-286-windows
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and locate test executable
+        shell: pwsh
+        run: |
+          $output = cargo test --test blocking_disconnect --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+
+          $artifact = $output | ForEach-Object {
+            try { $_ | ConvertFrom-Json } catch {}
+          } | Where-Object {
+            $_.reason -eq "compiler-artifact" -and
+            $_.target.name -eq "blocking_disconnect" -and
+            $_.executable
+          } | Select-Object -Last 1
+
+          if (-not $artifact) { throw "Cargo did not report the test executable" }
+
+          "TEST_EXE=$($artifact.executable)" | Out-File $env:GITHUB_ENV -Append
+          Write-Host "Found test executable: $($artifact.executable)"
+
+      - name: Inspect Windows TCP port configuration
+        shell: pwsh
+        run: |
+          Write-Host "===== IPv4 DYNAMIC TCP PORT RANGE ====="
+          netsh int ipv4 show dynamicport tcp
+
+          Write-Host "===== IPv6 DYNAMIC TCP PORT RANGE ====="
+          netsh int ipv6 show dynamicport tcp
+
+          Write-Host "===== TCP CONNECTION STATES ====="
+          Get-NetTCPConnection |
+            Group-Object State |
+            Select-Object Name, Count |
+            Format-Table -AutoSize
+
+      - name: Run stress tests
+        shell: pwsh
+        run: |
+          $testExe = $env:TEST_EXE
+          $tests = @(
+            "unread_commands_do_not_hide_a_disconnect_from_stream_waiters",
+            "unread_commands_do_not_hide_a_disconnect_from_list_and_sorted_set_waiters"
+          )
+
+          foreach ($test in $tests) {
+            $results = 1..16 | ForEach-Object -Parallel {
+              $exe = $using:testExe
+              $name = $using:test
+              $failures = 0
+              $firstFailure = ""
+
+              for ($i = 1; $i -le 375; $i++) {
+                $output = & $exe $name --exact 2>&1 | Out-String
+                if ($LASTEXITCODE -ne 0) {
+                  $failures++
+                  if (-not $firstFailure) {
+                    $firstFailure = "Iteration $i`n$output"
+                  }
+                }
+              }
+
+              [pscustomobject]@{
+                Worker = $_
+                Failures = $failures
+                FirstFailure = $firstFailure
+              }
+            } -ThrottleLimit 16
+
+            $totalFailures = ($results | Measure-Object Failures -Sum).Sum
+            if ($totalFailures -gt 0) {
+              $results |
+                Where-Object { $_.Failures -gt 0 } |
+                Select-Object -First 5 |
+                ForEach-Object {
+                  Write-Host "Worker $($_.Worker): $($_.Failures) failures"
+                  Write-Host $_.FirstFailure
+                }
+              throw "$test had $totalFailures failures"
+            }
+
+            Write-Host "$test : 6000/6000 passed"
+          }
