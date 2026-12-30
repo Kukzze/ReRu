@@ -10,6 +10,8 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Changed
 
+- `GEOHASH key` and `GEOPOS key` now return an empty array when no
+  members are supplied, while retaining wrong-type and missing-argument errors.
 - Blocked list and sorted-set commands serve eligible clients in per-key FIFO
   order. Blocking stream reads use the same ordering, with independent wait
   queues for each consumer group. `INFO clients` reports `blocked_clients`.

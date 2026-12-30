@@ -31,6 +31,10 @@ tests; it does not certify complete compatibility with Redis.
 | Command introspection | [`COMMAND`](https://redis.io/docs/latest/commands/command/), `COMMAND COUNT`, `COMMAND INFO` | Lists ReRu's implemented command metadata, counts entries, or looks up names |
 | Two-node Cluster | `CLUSTER KEYSLOT`, `CLUSTER SHARDS`, `CLUSTER SLOTS`, `CLUSTER SETSLOT`, `ASKING`, `MIGRATE` | Manual slot migration and binary-safe ReRu-to-ReRu key transfer, ASK/MOVED/TRYAGAIN, persistent ownership with `--cluster-state`; no gossip or failover |
 
+`GEOHASH key` and `GEOPOS key` return an empty array when no members are
+provided. Omitting the key returns an arity error, and a non-sorted-set key
+returns `WRONGTYPE`.
+
 `COMMAND` entries use the ten-field Redis 8 reply shape: name, arity, flags,
 first/last/step key positions, ACL categories, tips, key specifications, and
 subcommands. ReRu does not track command flags, ACL categories, tips, or key
