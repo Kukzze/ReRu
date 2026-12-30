@@ -1,0 +1,54 @@
+name: Issue 286 Windows Stress Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build test
+        run: cargo test --test blocking_disconnect --no-run
+
+      - name: Run stress tests
+        shell: pwsh
+        run: |
+          $testExe = Get-ChildItem target/debug/deps -Recurse -Filter "blocking_disconnect-*.exe" |
+            Select-Object -First 1 -ExpandProperty FullName
+
+          if (-not $testExe) {
+            throw "Test executable not found"
+          }
+
+          $tests = @(
+            "unread_commands_do_not_hide_a_disconnect_from_stream_waiters",
+            "unread_commands_do_not_hide_a_disconnect_from_list_and_sorted_set_waiters"
+          )
+
+          foreach ($test in $tests) {
+            $failed = [System.Collections.Concurrent.ConcurrentBag[string]]::new()
+            1..24 | ForEach-Object -Parallel {
+              $exe = $using:testExe
+              $name = $using:test
+              $failures = $using:failed
+              for ($i = 1; $i -le 105; $i++) {
+                & $exe $name --exact *> $null
+                if ($LASTEXITCODE -ne 0) {
+                  $failures.Add("Worker $($_), iteration $i")
+                }
+              }
+            } -ThrottleLimit 24
+
+            if ($failed.Count -gt 0) {
+              $failed | ForEach-Object { Write-Error $_ }
+              throw "$test had $($failed.Count) failures"
+            }
+            Write-Host "$test : 2520/2520 passed"
+          }
