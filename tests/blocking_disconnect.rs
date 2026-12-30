@@ -273,11 +273,11 @@ fn unread_commands_do_not_hide_a_disconnect_from_stream_waiters() {
             b">",
         ],
     );
+    wait_for_one_client(&mut writer);
     assert_eq!(
         writer.call(&[b"XADD", b"stream", b"1-0", b"field", b"value"]),
         bulk(b"1-0")
     );
-    wait_for_one_client(&mut writer);
     let Reply::Array(Some(pending)) = writer.call(&[b"XPENDING", b"stream", b"group"]) else {
         panic!("expected an XPENDING summary");
     };
