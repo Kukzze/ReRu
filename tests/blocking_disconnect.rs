@@ -228,8 +228,8 @@ fn unread_commands_do_not_hide_a_disconnect_from_list_and_sorted_set_waiters() {
         ],
     ] {
         block_then_send_and_disconnect(&server, &mut writer, &command);
-        assert_eq!(writer.call(&[b"RPUSH", b"list", b"job"]), integer(1));
         wait_for_one_client(&mut writer);
+        assert_eq!(writer.call(&[b"RPUSH", b"list", b"job"]), integer(1));
         assert_eq!(writer.call(&[b"LPOP", b"list"]), bulk(b"job"));
         assert_eq!(writer.call(&[b"LLEN", b"destination"]), integer(0));
     }
@@ -239,8 +239,8 @@ fn unread_commands_do_not_hide_a_disconnect_from_list_and_sorted_set_waiters() {
         vec![b"BZMPOP".as_slice(), b"0", b"1", b"zset", b"MIN"],
     ] {
         block_then_send_and_disconnect(&server, &mut writer, &command);
-        assert_eq!(writer.call(&[b"ZADD", b"zset", b"1", b"job"]), integer(1));
         wait_for_one_client(&mut writer);
+        assert_eq!(writer.call(&[b"ZADD", b"zset", b"1", b"job"]), integer(1));
         assert_eq!(
             writer.call(&[b"ZPOPMIN", b"zset"]),
             array(vec![bulk(b"job"), bulk(b"1")])
