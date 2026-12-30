@@ -46,13 +46,13 @@ jobs:
           )
 
           foreach ($test in $tests) {
-            $results = 1..24 | ForEach-Object -Parallel {
+            $results = 1..8 | ForEach-Object -Parallel {
               $exe = $using:testExe
               $name = $using:test
               $failures = 0
               $firstFailure = ""
 
-              for ($i = 1; $i -le 250; $i++) {
+              for ($i = 1; $i -le 750; $i++) {
                 $output = & $exe $name --exact 2>&1 | Out-String
                 if ($LASTEXITCODE -ne 0) {
                   $failures++
@@ -67,7 +67,7 @@ jobs:
                 Failures = $failures
                 FirstFailure = $firstFailure
               }
-            } -ThrottleLimit 24
+            } -ThrottleLimit 8
 
             $totalFailures = ($results | Measure-Object Failures -Sum).Sum
             if ($totalFailures -gt 0) {
