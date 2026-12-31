@@ -180,8 +180,7 @@ fn command(output: &mut Vec<u8>, args: &[&[u8]]) {
     }
 }
 
-// Keep every replayed command under the protocol bulk limit. Values can be
-// much larger than the argument-count chunks alone would allow.
+// Target payload size for batching. An indivisible item can exceed it.
 const MAX_REPLAY_COMMAND_BYTES: usize = 32 * 1024 * 1024;
 
 fn chunk_items<'a, I>(items: I, mut emit: impl FnMut(Vec<&'a [u8]>))
@@ -489,6 +488,17 @@ fn clamp_field_deadline(command: &mut [Vec<u8>]) {
     }
 }
 
+fn read_replay_command(
+    reader: &mut impl io::BufRead,
+    max_bulk: usize,
+) -> io::Result<Option<Vec<Vec<u8>>>> {
+    // RENAME or COPY can pair an indivisible item with a longer key.
+    // Reserve 1 KiB for generated metadata such as a ZADD score expanded
+    // from scientific notation to hundreds of decimal digits.
+    let max_total = 2 * max_bulk + 1024;
+    protocol::read_command_with_limits(reader, protocol::MAX_ARGS, max_bulk, max_total)
+}
+
 pub fn replay(path: &Path, store: &Store) -> io::Result<()> {
     let file = OpenOptions::new()
         .create(true)
@@ -501,7 +511,7 @@ pub fn replay(path: &Path, store: &Store) -> io::Result<()> {
     let mut transaction: Option<Vec<Vec<Vec<u8>>>> = None;
     let mut partial_tail = false;
     loop {
-        let command = match protocol::read_command(&mut reader) {
+        let command = match read_replay_command(&mut reader, protocol::MAX_BULK) {
             Ok(Some(command)) => command,
             Ok(None) => break,
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
@@ -550,6 +560,35 @@ pub fn replay(path: &Path, store: &Store) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_handles_a_longer_key_and_an_expanded_score() {
+        // Scale down the client limit. Both ZADD k 1e300 <member> and
+        // RENAME k <key> fit, but rewrite prints the score in decimal.
+        let limit = 1024;
+        let key = vec![b'k'; limit - 7];
+        let member = vec![b'm'; limit - 10];
+        let mut set = crate::sorted_sets::SortedSet::default();
+        set.insert(member.clone(), 1e300);
+        let entry = Entry {
+            value: Value::SortedSet(set),
+            expires_at: None,
+        };
+        let mut output = Vec::new();
+        append_value(&mut output, &key, &entry).unwrap();
+        let args = read_replay_command(&mut output.as_slice(), limit)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            args,
+            [
+                b"ZADD".to_vec(),
+                key,
+                1e300_f64.to_string().into_bytes(),
+                member
+            ]
+        );
+    }
 
     #[test]
     fn large_values_are_chunked_below_the_replay_limit() {
