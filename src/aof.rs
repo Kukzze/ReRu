@@ -493,9 +493,10 @@ fn read_replay_command(
     max_bulk: usize,
 ) -> io::Result<Option<Vec<Vec<u8>>>> {
     // RENAME or COPY can pair an indivisible item with a longer key.
-    // Reserve 1 KiB for generated metadata such as a ZADD score expanded
-    // from scientific notation to hundreds of decimal digits.
-    let max_total = 2 * max_bulk + 1024;
+    // VADD rewrites text components as FP32. Allow one full vector plus
+    // 1 KiB for generated metadata such as an expanded decimal ZADD score.
+    let vector_bytes = crate::vector_sets::MAX_DIMENSIONS * size_of::<f32>();
+    let max_total = 2 * max_bulk + vector_bytes + 1024;
     protocol::read_command_with_limits(reader, protocol::MAX_ARGS, max_bulk, max_total)
 }
 
@@ -585,6 +586,39 @@ mod tests {
                 b"ZADD".to_vec(),
                 key,
                 1e300_f64.to_string().into_bytes(),
+                member
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_handles_a_longer_key_and_fp32_vector_expansion() {
+        use crate::vector_sets::{Quantization, VectorSet, MAX_DIMENSIONS};
+
+        // Scale the client limit down to the size of the rewritten FP32 argument.
+        let limit = MAX_DIMENSIONS * size_of::<f32>();
+        let key = vec![b'k'; limit - b"RENAME".len() - 1];
+        // VADD k VALUES <count> followed by one "1" per dimension and the member.
+        let overhead = b"VADDkVALUES".len() + MAX_DIMENSIONS.to_string().len() + MAX_DIMENSIONS;
+        let member = vec![b'm'; limit - overhead];
+        let mut set = VectorSet::new(MAX_DIMENSIONS, Quantization::Q8);
+        set.insert(member.clone(), vec![1.0; MAX_DIMENSIONS]);
+        let entry = Entry {
+            value: Value::VectorSet(set),
+            expires_at: None,
+        };
+        let mut output = Vec::new();
+        append_value(&mut output, &key, &entry).unwrap();
+        let args = read_replay_command(&mut output.as_slice(), limit)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            args,
+            [
+                b"VADD".to_vec(),
+                key,
+                b"FP32".to_vec(),
+                1.0_f32.to_le_bytes().repeat(MAX_DIMENSIONS),
                 member
             ]
         );
