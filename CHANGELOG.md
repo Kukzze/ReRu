@@ -27,6 +27,9 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 - Added nonblocking `LMOVEM` for atomic batch moves between lists, with
   `COUNT`, `EXACTLY`, `OBO` and `BULK`. `BLMOVEM` is not implemented.
+- Added `SORT` and `SORT_RO` for lists, sets and sorted sets with `ASC`, `DESC`,
+  `ALPHA` and `LIMIT`, and `SORT ... STORE`. Other clients are served while a
+  large key is being sorted. `BY` and `GET` return an explicit error.
 - Added `XGROUP HELP` and `XINFO HELP`, listing the stream syntax ReRu supports.
 - Added the `commandstats` section to `INFO`, with calls, execution time,
   rejected calls and failed calls per command and subcommand. It is included in

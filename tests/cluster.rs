@@ -116,6 +116,32 @@ fn legacy_geo_store_routes_source_and_destination_keys() {
     assert_eq!(c.call(&[b"ZCARD", b"{bar}out"]), integer(1));
 }
 
+#[test]
+fn sort_store_routes_source_and_destination_keys() {
+    let (a, _b) = pair();
+    let mut c = Client::new(&a);
+    assert_eq!(
+        c.call(&[b"RPUSH", b"{bar}list", b"2", b"1", b"3"]),
+        integer(3)
+    );
+    let mut query: Vec<&[u8]> = vec![b"SORT", b"{bar}list", b"DESC", b"STORE", b"{foo}out"];
+    assert_eq!(
+        c.call(&query),
+        Reply::Error(b"CROSSSLOT Keys in request don't hash to the same slot".to_vec())
+    );
+    *query.last_mut().unwrap() = b"{bar}out";
+    assert_eq!(c.call(&query), integer(3));
+    assert_eq!(
+        c.call(&[b"LINDEX", b"{bar}out", b"0"]),
+        Reply::Bulk(Some(b"3".to_vec()))
+    );
+    for name in [b"SORT".as_slice(), b"SORT_RO"] {
+        assert!(
+            matches!(c.call(&[name, b"{foo}list"]), Reply::Error(message) if message.starts_with(b"MOVED "))
+        );
+    }
+}
+
 const SECOND_ID: &str = "2222222222222222222222222222222222222222";
 
 /// Cluster nodes must know both ports before they start, so they cannot use

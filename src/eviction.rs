@@ -452,7 +452,9 @@ impl Eviction {
             return;
         }
         let name = &command[0];
-        let keys: Vec<&Vec<u8>> = if let Some(destination) = crate::geo::store_key_index(command) {
+        let destination =
+            crate::geo::store_key_index(command).or_else(|| crate::sort::store_key_index(command));
+        let keys: Vec<&Vec<u8>> = if let Some(destination) = destination {
             vec![&command[1], &command[destination]]
         } else if name.eq_ignore_ascii_case(b"LCS") {
             command[1..command.len().min(3)].iter().collect()
