@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `SORT` and `SORT_RO` for lists, sets and sorted sets.
+use crate::cluster::{hash_tag, key_slot};
+use crate::eviction::Eviction;
 use crate::stream_groups::cstr_eq;
 use crate::{
-    execute_checked, mark_modified, protocol, remove_expired, run_checked, ClientWatches, Entry,
-    Store, Value,
+    execute_checked, mark_modified, protocol, remove_expired, run_checked, ClientWatches, Dataset,
+    Entry, Store, Value,
 };
+use std::cmp::Ordering;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -62,12 +65,65 @@ fn wrong_type() -> Vec<u8> {
     b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n".to_vec()
 }
 
+/// The bytes that C code sees: a zero byte ends the string.
+fn c_string(bytes: &[u8]) -> &[u8] {
+    bytes.split(|byte| *byte == 0).next().unwrap_or(b"")
+}
+
+/// A key for every element: the element takes the place of the first `*`. With
+/// `->field` behind it, the key is a hash and the value is that field.
+struct Pattern<'a> {
+    before: &'a [u8],
+    after: &'a [u8],
+    field: Option<&'a [u8]>,
+}
+
+impl<'a> Pattern<'a> {
+    /// `None` for a pattern without a `*`, which is never looked up. Like the
+    /// name of an option, a pattern is searched up to its first zero byte.
+    fn parse(pattern: &'a [u8]) -> Option<Self> {
+        let text = c_string(pattern);
+        let star = text.iter().position(|byte| *byte == b'*')?;
+        let after = &pattern[star + 1..];
+        // Three bytes, because an arrow with nothing behind it is part of the key.
+        let arrow = text[star + 1..]
+            .windows(3)
+            .position(|bytes| bytes.starts_with(b"->"));
+        let (after, field) = match arrow {
+            Some(at) => (&after[..at], Some(&after[at + 2..])),
+            None => (after, None),
+        };
+        Some(Self {
+            before: &pattern[..star],
+            after,
+            field,
+        })
+    }
+
+    /// The Cluster slot of all its keys. Only a hash tag in front of the `*`
+    /// keeps them in the same one.
+    fn slot(&self) -> Option<u16> {
+        hash_tag(self.before).map(key_slot)
+    }
+}
+
+/// What GET asks for: the element itself (`#`) or the value a pattern names,
+/// which is always a nil without a `*`.
+enum Get<'a> {
+    Element,
+    Value(Option<Pattern<'a>>),
+}
+
 #[derive(Default)]
 struct Options<'a> {
     alpha: bool,
     descending: bool,
     limit: Option<(i64, i64)>,
     destination: Option<&'a [u8]>,
+    by: Option<Pattern<'a>>,
+    /// BY without a `*`: the elements stay in the order of their key.
+    unsorted: bool,
+    get: Vec<Get<'a>>,
 }
 
 impl Options<'_> {
@@ -79,6 +135,28 @@ impl Options<'_> {
         let count = usize::try_from(count).unwrap_or(len);
         start..start.saturating_add(count).min(len)
     }
+
+    /// Which elements LIMIT leaves is only known after sorting them, so that is
+    /// when their values are read.
+    fn gets_after_sorting(&self) -> bool {
+        self.limit.is_some() && !self.unsorted
+    }
+
+    /// Whether command_gate has to be held to the end. Values that are read
+    /// after sorting must be from the same moment as the order. And STORE must
+    /// not write a result that is older than one of the weights or values in it,
+    /// and those are too many to watch.
+    fn needs_gate(&self) -> bool {
+        let reads_values = self
+            .get
+            .iter()
+            .any(|get| matches!(get, Get::Value(Some(_))));
+        if self.destination.is_some() {
+            reads_values || self.by.is_some()
+        } else {
+            reads_values && self.gets_after_sorting()
+        }
+    }
 }
 
 fn parse_integer(bytes: &[u8]) -> Result<i64, Vec<u8>> {
@@ -86,10 +164,23 @@ fn parse_integer(bytes: &[u8]) -> Result<i64, Vec<u8>> {
         .ok_or_else(|| protocol::error("value is not an integer or out of range"))
 }
 
+fn other_slot(option: &str) -> Vec<u8> {
+    protocol::error(&format!(
+        "{option} option of SORT denied in Cluster mode when keys formed by the pattern may be in different slots."
+    ))
+}
+
 /// Read the options from left to right: the first bad one is the error, and
 /// the last of a repeated one counts.
-fn parse_options(kind: Command, mut arguments: &[Vec<u8>]) -> Result<Options<'_>, Vec<u8>> {
+fn parse_options<'a>(
+    kind: Command,
+    key: &[u8],
+    mut arguments: &'a [Vec<u8>],
+    store: &Store,
+) -> Result<Options<'a>, Vec<u8>> {
     let mut options = Options::default();
+    // In Cluster mode, the only slot a pattern may name keys in.
+    let slot = store.cluster.as_ref().map(|_| key_slot(key));
     while let Some((option, rest)) = arguments.split_first() {
         arguments = if cstr_eq(option, b"ASC") {
             options.descending = false;
@@ -110,15 +201,40 @@ fn parse_options(kind: Command, mut arguments: &[Vec<u8>]) -> Result<Options<'_>
                     options.destination = Some(destination);
                     rest
                 }
-                [_, ..] if cstr_eq(option, b"BY") => {
-                    return Err(protocol::error("SORT BY is not supported by ReRu"))
+                [pattern, rest @ ..] if cstr_eq(option, b"BY") => {
+                    options.by = Pattern::parse(pattern);
+                    match &options.by {
+                        Some(by) if slot.is_some() && by.slot() != slot => {
+                            return Err(other_slot("BY"))
+                        }
+                        Some(_) => {}
+                        None => options.unsorted = true,
+                    }
+                    rest
                 }
-                [_, ..] if cstr_eq(option, b"GET") => {
-                    return Err(protocol::error("SORT GET is not supported by ReRu"))
+                [pattern, rest @ ..] if cstr_eq(option, b"GET") => {
+                    options.get.push(if cstr_eq(pattern, b"#") {
+                        Get::Element
+                    } else {
+                        let value = Pattern::parse(pattern);
+                        let named = match &value {
+                            Some(value) => value.slot(),
+                            None => Some(key_slot(pattern)),
+                        };
+                        if slot.is_some() && named != slot {
+                            return Err(other_slot("GET"));
+                        }
+                        Get::Value(value)
+                    });
+                    rest
                 }
                 _ => return Err(protocol::error("syntax error")),
             }
         };
+    }
+    // Here the last one does not count: a BY without a `*` wins over any other.
+    if options.unsorted {
+        options.by = None;
     }
     Ok(options)
 }
@@ -202,31 +318,161 @@ fn parse_hexadecimal(text: &str) -> Option<f64> {
     (number != 0.0 && number.is_finite()).then_some(number)
 }
 
-/// The elements of a key, and whether it is a list: only a list has an order
-/// of its own.
+/// Reads the keys that patterns name, as they are at one moment.
+struct Lookup<'a> {
+    entries: &'a Dataset,
+    now: Instant,
+    /// Only set when eviction has to know about reads.
+    eviction: Option<&'a Eviction>,
+    key: Vec<u8>,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(entries: &'a Dataset, now: Instant, store: &'a Store) -> Self {
+        let eviction = &store.eviction;
+        Self {
+            entries,
+            now,
+            eviction: eviction.tracks_access().then_some(eviction),
+            key: Vec::new(),
+        }
+    }
+
+    /// Anything but a string, or a hash for a pattern with a field, counts as
+    /// missing.
+    fn get(&mut self, pattern: &Pattern<'_>, element: &[u8]) -> Option<&'a Vec<u8>> {
+        self.key.clear();
+        self.key.extend_from_slice(pattern.before);
+        self.key.extend_from_slice(element);
+        self.key.extend_from_slice(pattern.after);
+        let entry = self
+            .entries
+            .get(&self.key)
+            .filter(|entry| entry.is_live_at(self.now))?;
+        if let Some(eviction) = self.eviction {
+            eviction.record_access(&self.key, self.now);
+        }
+        match (&entry.value, pattern.field) {
+            (Value::String(value), None) => Some(value),
+            (Value::Hash(hash), Some(field)) => hash
+                .get(field)
+                .filter(|_| hash.deadline(field).is_none_or(|at| at > self.now)),
+            _ => None,
+        }
+    }
+}
+
+/// The elements of a key, whether it is a list, and what BY found for them.
+/// Only a list has an order of its own for elements that tie.
 struct Elements {
     values: Vec<Vec<u8>>,
     is_list: bool,
+    weights: Weights,
 }
 
-fn copy_elements(key: &[u8], store: &Store) -> Result<Elements, Vec<u8>> {
-    let mut entries = store.entries.lock().unwrap();
-    remove_expired(&mut entries, key);
+/// What to sort by, one weight per element.
+enum Weights {
+    /// There is no BY, so the element itself.
+    Element,
+    Numbers(Vec<f64>),
+    /// With ALPHA. A missing string comes before an empty one.
+    Strings(Vec<Option<Vec<u8>>>),
+}
+
+fn not_a_number() -> Vec<u8> {
+    protocol::error("One or more scores can't be converted into double")
+}
+
+/// Copy the elements. Without sorting, those that LIMIT leaves out are not
+/// needed, and the others are put in their final order.
+fn copy_elements<'e>(
+    elements: impl DoubleEndedIterator<Item = &'e Vec<u8>>,
+    len: usize,
+    options: &Options<'_>,
+) -> Vec<Vec<u8>> {
+    if !options.unsorted {
+        return elements.cloned().collect();
+    }
+    let window = options.window(len);
+    let (skip, take) = (window.start, window.len());
+    if options.descending {
+        elements.rev().skip(skip).take(take).cloned().collect()
+    } else {
+        elements.skip(skip).take(take).cloned().collect()
+    }
+}
+
+fn read_elements(
+    key: &[u8],
+    options: &Options<'_>,
+    lookup: &mut Lookup<'_>,
+) -> Result<Elements, Vec<u8>> {
     let mut is_list = false;
-    let values = match entries.get(key).map(|entry| &entry.value) {
+    let values = match lookup.entries.get(key).map(|entry| &entry.value) {
         Some(Value::List(items)) => {
             is_list = true;
-            items.iter().cloned().collect()
+            copy_elements(items.iter(), items.len(), options)
         }
-        Some(Value::Set(members)) => members.iter().cloned().collect(),
-        Some(Value::SortedSet(members)) => members
-            .entries()
-            .map(|(member, _)| member.clone())
-            .collect(),
+        Some(Value::Set(members)) => {
+            let mut members: Vec<_> = members.iter().collect();
+            // Redis has a fixed order for an unsorted set only with STORE, and
+            // it is this one.
+            if options.unsorted {
+                members.sort_unstable();
+            }
+            copy_elements(members.iter().copied(), members.len(), options)
+        }
+        Some(Value::SortedSet(members)) => {
+            let ordered = members.entries().map(|(member, _)| member);
+            copy_elements(ordered, members.len(), options)
+        }
         Some(_) => return Err(wrong_type()),
         None => Vec::new(),
     };
-    Ok(Elements { values, is_list })
+    let weights = match &options.by {
+        None => Weights::Element,
+        Some(pattern) if options.alpha => {
+            let compared = |weight: &Vec<u8>| match options.destination {
+                Some(_) => weight.clone(),
+                None => c_string(weight).to_vec(),
+            };
+            let found = values
+                .iter()
+                .map(|element| lookup.get(pattern, element).map(compared));
+            Weights::Strings(found.collect())
+        }
+        Some(pattern) => {
+            let found = values
+                .iter()
+                .map(|element| match lookup.get(pattern, element) {
+                    Some(weight) => parse_number(weight).ok_or_else(not_a_number),
+                    None => Ok(0.0),
+                });
+            Weights::Numbers(found.collect::<Result<_, _>>()?)
+        }
+    };
+    Ok(Elements {
+        values,
+        is_list,
+        weights,
+    })
+}
+
+/// What GET asks for, one row per element.
+fn read_values<'e>(
+    elements: impl Iterator<Item = &'e Vec<u8>>,
+    options: &Options<'_>,
+    lookup: &mut Lookup<'_>,
+) -> Vec<Option<Vec<u8>>> {
+    let mut values = Vec::new();
+    for element in elements {
+        values.extend(options.get.iter().map(|get| match get {
+            Get::Element => Some(element.clone()),
+            Get::Value(None) => None,
+            Get::Value(Some(pattern)) => lookup.get(pattern, element).cloned(),
+        }));
+    }
+    values
 }
 
 struct Item {
@@ -237,40 +483,67 @@ struct Item {
     value: Vec<u8>,
 }
 
-fn sort(elements: Elements, options: &Options<'_>) -> Result<Vec<Vec<u8>>, Vec<u8>> {
-    // Without STORE, Redis compares ALPHA strings as C strings: a NUL ends the
-    // comparison and ties stay in the order of the list. In a set or sorted
-    // set they have no fixed order there, so here all their bytes count, as
-    // they do in Redis with STORE.
-    let c_strings = options.alpha && options.destination.is_none() && elements.is_list;
-    let mut items = Vec::with_capacity(elements.values.len());
-    for (position, value) in elements.values.into_iter().enumerate() {
-        let number = if options.alpha {
-            0.0
-        } else {
-            parse_number(&value).ok_or_else(|| {
-                protocol::error("One or more scores can't be converted into double")
-            })?
+/// Put the elements in their final order, without those that LIMIT leaves out.
+fn sort(elements: Elements, options: &Options<'_>) -> Result<Vec<Item>, Vec<u8>> {
+    let Elements {
+        values,
+        is_list,
+        weights,
+    } = elements;
+    let mut items = Vec::with_capacity(values.len());
+    for (position, value) in values.into_iter().enumerate() {
+        let number = match &weights {
+            Weights::Numbers(numbers) => numbers[position],
+            Weights::Element if !options.alpha && !options.unsorted => {
+                parse_number(&value).ok_or_else(not_a_number)?
+            }
+            _ => 0.0,
         };
-        let nul = if c_strings {
-            value.iter().position(|byte| *byte == 0)
-        } else {
-            None
+        // Without STORE, Redis compares ALPHA strings as C strings: a NUL ends
+        // the comparison and ties stay in the order of the list. Ties of the
+        // strings that BY finds always do. In a set or sorted set neither has a
+        // fixed order there, so here all bytes of the element count.
+        let compared = match &weights {
+            Weights::Strings(_) if is_list => 0,
+            Weights::Element if options.alpha && options.destination.is_none() && is_list => {
+                c_string(&value).len()
+            }
+            _ => value.len(),
         };
         items.push(Item {
             number,
-            compared: nul.unwrap_or(value.len()),
+            compared,
             position,
             value,
         });
     }
+    if options.unsorted {
+        return Ok(items);
+    }
+    let compare_bytes =
+        |left: &Item, right: &Item| left.value[..left.compared].cmp(&right.value[..right.compared]);
+    Ok(match &weights {
+        Weights::Strings(strings) => select(items, options, |left, right| {
+            strings[left.position]
+                .cmp(&strings[right.position])
+                .then_with(|| compare_bytes(left, right))
+        }),
+        _ => select(items, options, |left, right| {
+            left.number
+                .total_cmp(&right.number)
+                .then_with(|| compare_bytes(left, right))
+        }),
+    })
+}
+
+/// Sort by `compare` and DESC, and keep what LIMIT selects.
+fn select(
+    mut items: Vec<Item>,
+    options: &Options<'_>,
+    compare: impl Fn(&Item, &Item) -> Ordering,
+) -> Vec<Item> {
     let compare = |left: &Item, right: &Item| {
-        let (left_bytes, right_bytes) =
-            (&left.value[..left.compared], &right.value[..right.compared]);
-        let order = left
-            .number
-            .total_cmp(&right.number)
-            .then_with(|| left_bytes.cmp(right_bytes));
+        let order = compare(left, right);
         let order = if options.descending {
             order.reverse()
         } else {
@@ -280,7 +553,7 @@ fn sort(elements: Elements, options: &Options<'_>) -> Result<Vec<Vec<u8>>, Vec<u
     };
     let window = options.window(items.len());
     if window.is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     // Split off what LIMIT leaves out before sorting, so that a few elements
     // of a large key stay cheap.
@@ -293,7 +566,61 @@ fn sort(elements: Elements, options: &Options<'_>) -> Result<Vec<Vec<u8>>, Vec<u
         items.drain(..window.start);
     }
     items.sort_unstable_by(compare);
-    Ok(items.into_iter().map(|item| item.value).collect())
+    items
+}
+
+/// Read and sort. The result is in its final order, with `None` for a nil. The
+/// caller holds command_gate, or passes it in to have it released for the sort.
+fn read_and_sort(
+    key: &[u8],
+    options: &Options<'_>,
+    store: &Store,
+    gate: Option<MutexGuard<'_, ()>>,
+) -> Result<Vec<Option<Vec<u8>>>, Vec<u8>> {
+    let mut entries = store.entries.lock().unwrap();
+    remove_expired(&mut entries, key);
+    let now = Instant::now();
+    let mut lookup = Lookup::new(&entries, now, store);
+    let elements = read_elements(key, options, &mut lookup)?;
+    let mut values = if options.gets_after_sorting() {
+        Vec::new()
+    } else {
+        read_values(elements.values.iter(), options, &mut lookup)
+    };
+    drop(entries);
+    drop(gate);
+    let sorted = sort(elements, options)?;
+    if options.get.is_empty() {
+        return Ok(sorted.into_iter().map(|item| Some(item.value)).collect());
+    }
+    if options.gets_after_sorting() {
+        // If a pattern reads other keys here, the caller still holds the gate.
+        let entries = store.entries.lock().unwrap();
+        let mut lookup = Lookup::new(&entries, now, store);
+        let elements = sorted.iter().map(|item| &item.value);
+        return Ok(read_values(elements, options, &mut lookup));
+    }
+    let columns = options.get.len();
+    let cells = sorted
+        .iter()
+        .flat_map(|item| item.position * columns..(item.position + 1) * columns);
+    Ok(cells.map(|cell| values[cell].take()).collect())
+}
+
+fn reply(values: &[Option<Vec<u8>>]) -> Vec<u8> {
+    let mut reply = format!("*{}\r\n", values.len()).into_bytes();
+    for value in values {
+        match value {
+            Some(value) => reply.extend(protocol::bulk(value)),
+            None => reply.extend(b"$-1\r\n"),
+        }
+    }
+    reply
+}
+
+/// A list has no nil, so STORE writes an empty string for it.
+fn without_nils(values: Vec<Option<Vec<u8>>>) -> Vec<Vec<u8>> {
+    values.into_iter().map(Option::unwrap_or_default).collect()
 }
 
 fn store_list(destination: &[u8], list: Vec<Vec<u8>>, store: &Store) -> Vec<u8> {
@@ -318,11 +645,11 @@ fn store_list(destination: &[u8], list: Vec<Vec<u8>>, store: &Store) -> Vec<u8> 
 }
 
 fn run(kind: Command, command: &[Vec<u8>], store: &Store) -> Result<Vec<u8>, Vec<u8>> {
-    let options = parse_options(kind, &command[2..])?;
-    let list = sort(copy_elements(&command[1], store)?, &options)?;
+    let options = parse_options(kind, &command[1], &command[2..], store)?;
+    let values = read_and_sort(&command[1], &options, store, None)?;
     Ok(match options.destination {
-        Some(destination) => store_list(destination, list, store),
-        None => protocol::array(&list),
+        Some(destination) => store_list(destination, without_nils(values), store),
+        None => reply(&values),
     })
 }
 
@@ -355,11 +682,16 @@ enum Outcome<'a> {
 }
 
 /// Do the slow part of a SORT before its turn under command_gate: take the
-/// gate only to copy the elements, and sort them while other clients go on.
-/// `None` leaves the command to `execute`, which also reports the errors.
+/// gate only to copy what it needs, and sort that while other clients go on.
+/// `None` leaves the command to `execute`: it has a wrong argument, or has to
+/// hold the gate all the time.
 pub fn prepare<'a>(command: &'a [Vec<u8>], store: &Store) -> Option<Prepared<'a>> {
     let kind = parse(&command[0])?;
-    let options = parse_options(kind, command.get(2..)?).ok()?;
+    let key = command.get(1)?;
+    let options = parse_options(kind, key, &command[2..], store).ok()?;
+    if options.needs_gate() {
+        return None;
+    }
     let mut source = ClientWatches::new(Arc::clone(store));
     let gate = store.command_gate.lock().unwrap();
     let started = Instant::now();
@@ -367,15 +699,14 @@ pub fn prepare<'a>(command: &'a [Vec<u8>], store: &Store) -> Option<Prepared<'a>
     if options.destination.is_some() {
         source.watch(&command[1..2]);
     }
-    let elements = copy_elements(&command[1], store).ok()?;
-    drop(gate);
-    let outcome = match (sort(elements, &options), options.destination) {
-        (Ok(list), Some(destination)) => Outcome::Store {
+    let values = read_and_sort(key, &options, store, Some(gate));
+    let outcome = match (values, options.destination) {
+        (Ok(values), Some(destination)) => Outcome::Store {
             destination,
-            list,
+            list: without_nils(values),
             source,
         },
-        (Ok(list), None) => Outcome::Reply(protocol::array(&list)),
+        (Ok(values), None) => Outcome::Reply(reply(&values)),
         (Err(error), _) => Outcome::Reply(error),
     };
     Some(Prepared {

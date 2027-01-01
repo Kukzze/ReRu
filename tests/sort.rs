@@ -346,6 +346,9 @@ fn errors_come_in_the_order_redis_reports_them() {
             "BY",
             "GET",
             "NOPE LIMIT x 1",
+            "BY w_* NOPE",
+            "GET # BY",
+            "BY nosort GET",
         ] {
             for key in ["list", "string", "missing"] {
                 assert_eq!(
@@ -371,18 +374,14 @@ fn errors_come_in_the_order_redis_reports_them() {
                 );
             }
         }
-        for option in ["BY", "GET"] {
-            for key in ["list", "string", "missing"] {
-                assert_eq!(
-                    run(&mut c, &format!("{command} {key} {option} weight_*")),
-                    error(&format!("ERR SORT {option} is not supported by ReRu"))
-                );
-            }
-        }
         for key in ["string", "hash"] {
             assert_eq!(run(&mut c, &format!("{command} {key}")), wrong_type());
             assert_eq!(
                 run(&mut c, &format!("{command} {key} ALPHA LIMIT 0 0")),
+                wrong_type()
+            );
+            assert_eq!(
+                run(&mut c, &format!("{command} {key} BY nosort GET w_*")),
                 wrong_type()
             );
         }
@@ -563,6 +562,466 @@ fn store_looks_atomic_while_the_source_grows() {
     );
 }
 
+/// An array written as one line. `nil` is a nil and `""` an empty string.
+fn line(text: &str) -> Reply {
+    let words = text.split(' ').filter(|word| !word.is_empty());
+    array(
+        words
+            .map(|word| match word {
+                "nil" => Reply::Bulk(None),
+                "\"\"" => bulk(""),
+                word => bulk(word),
+            })
+            .collect(),
+    )
+}
+
+/// Run a query as SORT and SORT_RO, and with STORE. A stored nil is empty.
+fn check_sort(c: &mut Client, query: &str, expected: &str) {
+    for command in ["SORT", "SORT_RO"] {
+        let reply = run(c, &format!("{command} {query}"));
+        assert_eq!(reply, line(expected), "{command} {query}");
+    }
+    let count = expected.split_whitespace().count() as i64;
+    let query = format!("SORT {query} STORE out");
+    assert_eq!(run(c, &query), integer(count), "{query}");
+    let stored = run(c, "LRANGE out 0 -1");
+    assert_eq!(stored, line(&expected.replace("nil", "\"\"")), "{query}");
+}
+
+#[test]
+fn by_sorts_by_the_values_of_other_keys() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 5 4 3 2 1"), integer(5));
+    assert_eq!(run(&mut c, "SADD set 5 4 3 2 1"), integer(5));
+    assert_eq!(run(&mut c, "ZADD zset 1 5 2 4 3 3 4 2 5 1"), integer(5));
+    // 3 and 5 have no weight. That counts as 0, which is also the weight of 4.
+    assert_eq!(run(&mut c, "MSET w_1 2 w_2 -1.5 w_4 0x0"), ok());
+    assert_eq!(run(&mut c, "HSET h_1 w 2 x 0"), integer(2));
+    assert_eq!(run(&mut c, "HSET h_2 w -1.5"), integer(1));
+    assert_eq!(run(&mut c, "HSET h_4 w 0x0"), integer(1));
+    assert_eq!(run(&mut c, "HSET h_5 x 9"), integer(1));
+    for key in ["list", "set", "zset"] {
+        for by in ["BY w_*", "by h_*->w", "BY none_* BY w_*"] {
+            check_sort(&mut c, &format!("{key} {by}"), "2 3 4 5 1");
+            check_sort(&mut c, &format!("{key} {by} DESC"), "1 5 4 3 2");
+            check_sort(&mut c, &format!("{key} LIMIT 1 3 {by}"), "3 4 5");
+            check_sort(&mut c, &format!("{key} DESC {by} LIMIT 3 9"), "3 2");
+            check_sort(&mut c, &format!("{key} {by} LIMIT 0 0"), "");
+        }
+    }
+    check_sort(&mut c, "missing BY w_*", "");
+    // The elements do not have to be numbers then.
+    assert_eq!(run(&mut c, "RPUSH words b c a"), integer(3));
+    assert_eq!(run(&mut c, "MSET w_a 3 w_b 2 w_c 1"), ok());
+    check_sort(&mut c, "words BY w_*", "c b a");
+    // Equal weights leave it to the bytes of the elements, as without BY.
+    check_sort(&mut c, "words BY none_*", "a b c");
+    check_sort(&mut c, "words BY none_* DESC", "c b a");
+}
+
+#[test]
+fn by_with_alpha_compares_the_weights_as_strings() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 5 4 3 2 1"), integer(5));
+    assert_eq!(run(&mut c, "SADD set 5 4 3 2 1"), integer(5));
+    assert_eq!(run(&mut c, "ZADD zset 1 5 2 4 3 3 4 2 5 1"), integer(5));
+    assert_eq!(run(&mut c, "MSET w_1 b w_2 10 w_4 9"), ok());
+    assert_eq!(c.call(&[b"SET", b"w_5", b""]), ok());
+    for key in ["list", "set", "zset"] {
+        // 3 has no weight, which comes before the empty one of 5.
+        check_sort(&mut c, &format!("{key} BY w_* ALPHA"), "3 5 2 4 1");
+        check_sort(&mut c, &format!("{key} BY w_* ALPHA DESC"), "1 4 2 5 3");
+        let query = format!("{key} BY w_* ALPHA LIMIT 1 2");
+        check_sort(&mut c, &query, "5 2");
+    }
+
+    // Ties keep the order of a list, both ways and whatever LIMIT leaves out.
+    assert_eq!(run(&mut c, "RPUSH ties 2 b 1 a 10"), integer(5));
+    assert_eq!(run(&mut c, "MSET t_b x t_1 x"), ok());
+    check_sort(&mut c, "ties BY t_* ALPHA", "2 a 10 b 1");
+    check_sort(&mut c, "ties BY t_* ALPHA DESC", "b 1 2 a 10");
+    check_sort(&mut c, "ties BY t_* ALPHA DESC LIMIT 1 3", "1 2 a");
+    // A set and a sorted set have no such order, so there the bytes decide.
+    assert_eq!(run(&mut c, "SADD tied 2 b 1 a 10"), integer(5));
+    assert_eq!(run(&mut c, "ZADD ztied 1 2 1 b 1 1 1 a 1 10"), integer(5));
+    for key in ["tied", "ztied"] {
+        check_sort(&mut c, &format!("{key} BY t_* ALPHA"), "10 2 a 1 b");
+        check_sort(&mut c, &format!("{key} BY t_* ALPHA DESC"), "b 1 a 2 10");
+    }
+}
+
+#[test]
+fn a_zero_byte_ends_a_weight_unless_the_result_is_stored() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 1 2 3 4"), integer(4));
+    for (key, weight) in [
+        (b"w_1", b"a\0z".as_slice()),
+        (b"w_2", b"a\0b"),
+        (b"w_3", b"a"),
+        (b"w_4", b"A\0"),
+    ] {
+        assert_eq!(c.call(&[b"SET", key, weight]), ok());
+    }
+    for (options, returned, stored) in [
+        ("ALPHA", "4 1 2 3", "4 3 2 1"),
+        ("ALPHA DESC", "1 2 3 4", "1 2 3 4"),
+    ] {
+        let query = format!("SORT list BY w_* {options}");
+        assert_eq!(run(&mut c, &query), line(returned), "{query}");
+        let query = format!("{query} STORE out");
+        assert_eq!(run(&mut c, &query), integer(4), "{query}");
+        assert_eq!(run(&mut c, "LRANGE out 0 -1"), line(stored), "{query}");
+    }
+}
+
+#[test]
+fn by_without_a_star_does_not_sort() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 3 1 b 2 a"), integer(5));
+    assert_eq!(run(&mut c, "SADD set 3 1 b 2 a"), integer(5));
+    assert_eq!(run(&mut c, "ZADD zset 1 c 2 b 2 a 0 d 3 10"), integer(5));
+    // Nothing is looked up, so weights that are no numbers do not matter.
+    assert_eq!(run(&mut c, "MSET w_1 x w_2 y w_a z nosort 1"), ok());
+    for (key, ascending, descending) in [
+        ("list", ["3", "1", "b", "2", "a"], ["a", "2", "b", "1", "3"]),
+        ("set", ["1", "2", "3", "a", "b"], ["b", "a", "3", "2", "1"]),
+        // By score. The same score leaves it to the bytes, as in ZRANGE.
+        (
+            "zset",
+            ["d", "c", "a", "b", "10"],
+            ["10", "b", "a", "c", "d"],
+        ),
+    ] {
+        for by in ["nosort", "nosort->w", "#", "nosort BY w_*", "w_* BY nosort"] {
+            for (order, all) in [("", ascending), ("DESC ", descending)] {
+                let mut check = |options: &str, expected: &[&str]| {
+                    let query = format!("{key} {order}{options}BY {by}");
+                    check_sort(&mut c, &query, &expected.join(" "));
+                };
+                check("", &all);
+                check("ALPHA ", &all);
+                check("LIMIT 1 2 ", &all[1..3]);
+                check("LIMIT -2 3 ", &all[..3]);
+                check("LIMIT 3 -1 ", &all[3..]);
+                check("LIMIT 5 1 ", &[]);
+            }
+        }
+    }
+    check_sort(&mut c, "missing BY nosort", "");
+}
+
+#[test]
+fn weights_have_to_be_numbers_without_alpha() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 1 2"), integer(2));
+    assert_eq!(run(&mut c, "SET out old"), ok());
+    for weight in ["", "abc", "nan", " 5", "1e309"] {
+        assert_eq!(c.call(&[b"SET", b"w_2", weight.as_bytes()]), ok());
+        assert_eq!(
+            c.call(&[b"HSET", b"h", b"w", weight.as_bytes()]),
+            integer(i64::from(weight.is_empty()))
+        );
+        // Every weight is read, even when LIMIT asks for no element.
+        for options in [
+            "",
+            " DESC",
+            " LIMIT 0 0",
+            " LIMIT 9 1",
+            " GET #",
+            " STORE out",
+        ] {
+            let query = format!("SORT list BY w_*{options}");
+            assert_eq!(run(&mut c, &query), not_a_number(), "{query}: {weight:?}");
+        }
+        assert_eq!(run(&mut c, "SORT_RO list BY w_*"), not_a_number());
+        check_sort(&mut c, "list BY w_* ALPHA", "1 2");
+        assert_eq!(run(&mut c, "SET out old"), ok());
+    }
+    assert_eq!(run(&mut c, "GET out"), bulk("old"));
+}
+
+#[test]
+fn get_returns_other_values_for_each_element() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 3 1 2"), integer(3));
+    assert_eq!(
+        run(&mut c, "MSET w_1 2 w_2 1 w_3 3 n_1 one n_3 three"),
+        ok()
+    );
+    assert_eq!(run(&mut c, "HSET h_1 name ONE"), integer(1));
+    assert_eq!(run(&mut c, "HSET h_2 name TWO"), integer(1));
+    check_sort(&mut c, "list GET #", "1 2 3");
+    check_sort(&mut c, "list GET n_*", "one nil three");
+    check_sort(&mut c, "list GET h_*->name", "ONE TWO nil");
+    check_sort(
+        &mut c,
+        "list DESC GET n_* GET n_*",
+        "three three nil nil one one",
+    );
+    check_sort(
+        &mut c,
+        "list BY w_* GET # GET n_* GET h_*->name GET w_*",
+        "2 nil TWO 1 1 one ONE 2 3 three nil 3",
+    );
+    // LIMIT counts elements, not values, and the options can stand anywhere.
+    check_sort(
+        &mut c,
+        "list get # LIMIT 1 2 GET n_* by w_*",
+        "1 one 3 three",
+    );
+    check_sort(&mut c, "list GET # LIMIT 0 2", "1 2");
+    check_sort(&mut c, "list GET n_* LIMIT 3 1", "");
+    check_sort(
+        &mut c,
+        "list BY nosort GET # GET n_*",
+        "3 three 1 one 2 nil",
+    );
+    check_sort(&mut c, "list BY nosort LIMIT 2 1 GET n_* GET #", "nil 2");
+    check_sort(&mut c, "missing GET n_*", "");
+    // Without a `*` there is no key to look up, not even an existing one.
+    check_sort(
+        &mut c,
+        "list GET n_1 GET h_1->name GET #1",
+        "nil nil nil nil nil nil nil nil nil",
+    );
+    // An operand is never taken for an option.
+    check_sort(&mut c, "list GET STORE GET BY BY GET LIMIT 0 1", "nil nil");
+    assert_eq!(run(&mut c, "SORT list STORE out GET n_*"), integer(3));
+    assert_eq!(run(&mut c, "LRANGE out 0 -1"), line("one \"\" three"));
+}
+
+#[test]
+fn the_element_replaces_the_first_star() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 1"), integer(1));
+    assert_eq!(run(&mut c, "SADD h_1 member"), integer(1));
+    assert_eq!(
+        run(
+            &mut c,
+            "MSET 1 key a1b*c star w1-> arrow w1- dash w->1 before s_1 string"
+        ),
+        ok()
+    );
+    assert_eq!(
+        run(&mut c, "HSET w1 f field f->g two -> arrows * star"),
+        integer(4)
+    );
+    assert_eq!(run(&mut c, "HSET w->1s f suffix"), integer(1));
+    for (pattern, expected) in [
+        ("*", "key"),
+        ("a*b*c", "star"),
+        ("w*->f", "field"),
+        // The first arrow behind the star splits, and only with a field behind it.
+        ("w*->f->g", "two"),
+        ("w*->->", "arrows"),
+        ("w*->*", "star"),
+        ("w*->", "arrow"),
+        ("w*-", "dash"),
+        ("w->*", "before"),
+        ("w->*s->f", "suffix"),
+        ("w*->none", "nil"),
+        // A key of another type is as good as none.
+        ("w*", "nil"),
+        ("s_*->f", "nil"),
+        ("h_*", "nil"),
+        ("h_*->f", "nil"),
+        ("list*", "nil"),
+    ] {
+        check_sort(&mut c, &format!("list GET {pattern}"), expected);
+    }
+
+    // Elements are used as they are, with any bytes, and never as a pattern.
+    let elements: [&[u8]; 5] = [b"", b"*", b"x->f", b"\xff\0\r\n", b"#"];
+    for (index, element) in elements.iter().enumerate() {
+        let key = [b"e_", *element].concat();
+        let weight = (9 - index).to_string();
+        assert_eq!(c.call(&[b"SET", &key, weight.as_bytes()]), ok());
+        assert_eq!(
+            c.call(&[b"RPUSH", b"odd", element]),
+            integer(index as i64 + 1)
+        );
+    }
+    let reversed: Vec<_> = elements.iter().rev().collect();
+    assert_eq!(run(&mut c, "SORT odd BY e_*"), values(&reversed));
+    assert_eq!(run(&mut c, "SORT odd BY e_* GET e_*"), line("5 6 7 8 9"));
+
+    // Redis searches a pattern up to its first zero byte, but uses all of it.
+    assert_eq!(c.call(&[b"SET", b"z\0_1", b"never"]), ok());
+    assert_eq!(c.call(&[b"SET", b"z1\0x", b"key"]), ok());
+    assert_eq!(c.call(&[b"SET", b"z1\0->f", b"no field"]), ok());
+    assert_eq!(
+        c.call(&[b"HSET", b"w1", b"f\0g", b"long field"]),
+        integer(1)
+    );
+    for (pattern, expected) in [
+        (b"z\0_*".as_slice(), Reply::Bulk(None)),
+        (b"z*\0x", bulk("key")),
+        (b"z*\0->f", bulk("no field")),
+        (b"w*->f\0g", bulk("long field")),
+        (b"#\0x", bulk("1")),
+    ] {
+        let reply = c.call(&[b"SORT", b"list", b"GET", pattern]);
+        assert_eq!(reply, array(vec![expected]), "{pattern:?}");
+    }
+}
+
+#[test]
+fn expired_weights_and_values_are_missing() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 1 2"), integer(2));
+    assert_eq!(run(&mut c, "MSET w_1 9 w_2 5"), ok());
+    assert_eq!(run(&mut c, "HSET h_1 w 9 other x"), integer(2));
+    assert_eq!(run(&mut c, "HSET h_2 w 5"), integer(1));
+    check_sort(&mut c, "list BY w_* GET # GET w_*", "2 5 1 9");
+    check_sort(&mut c, "list BY h_*->w GET # GET h_*->w", "2 5 1 9");
+    assert_eq!(run(&mut c, "PEXPIRE w_1 1"), integer(1));
+    assert_eq!(
+        run(&mut c, "HPEXPIRE h_1 1 FIELDS 1 w"),
+        array(vec![integer(1)])
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    check_sort(&mut c, "list BY w_* GET # GET w_*", "1 nil 2 5");
+    check_sort(&mut c, "list BY h_*->w GET # GET h_*->w", "1 nil 2 5");
+    check_sort(&mut c, "list GET h_*->other", "x nil");
+}
+
+#[test]
+fn by_and_get_run_inside_transactions() {
+    let server = Server::start();
+    let mut c = Client::new(&server);
+    assert_eq!(run(&mut c, "RPUSH list 1 2"), integer(2));
+    assert_eq!(run(&mut c, "MSET w_1 1 w_2 2"), ok());
+    assert_eq!(run(&mut c, "MULTI"), ok());
+    for command in [
+        "SORT list BY w_* GET w_*",
+        "SET w_1 3",
+        "SORT list BY w_* GET w_*",
+        "SORT list BY w_* STORE w_1",
+        "SORT_RO list BY w_* GET # GET w_* LIMIT 0 1",
+    ] {
+        assert_eq!(run(&mut c, command), queued());
+    }
+    assert_eq!(
+        run(&mut c, "EXEC"),
+        array(vec![
+            line("1 2"),
+            ok(),
+            line("2 3"),
+            integer(2),
+            // w_1 is a list now, so 1 has no weight any more.
+            line("1 nil"),
+        ])
+    );
+}
+
+#[test]
+fn order_and_values_come_from_the_same_moment() {
+    const ELEMENTS: usize = 1_000;
+    let server = Server::start();
+    let mut sorter = Client::with_read_timeout(&server, Duration::from_secs(30));
+    let mut writer = Client::with_read_timeout(&server, Duration::from_secs(30));
+    let mut push = vec![b"RPUSH".to_vec(), b"list".to_vec()];
+    push.extend((0..ELEMENTS).map(|n| n.to_string().into_bytes()));
+    assert_eq!(writer.call_many(&push), integer(ELEMENTS as i64));
+    // Every write moves all weights on by one, but they stay 0 to 999.
+    let mut write = move |round: usize| {
+        let mut set = vec![b"MSET".to_vec()];
+        for n in 0..ELEMENTS {
+            set.push(format!("w_{n}").into_bytes());
+            set.push(((n + round) % ELEMENTS).to_string().into_bytes());
+        }
+        assert_eq!(writer.call_many(&set), ok());
+    };
+    write(0);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut round = 1;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                write(round);
+                round += 1;
+            }
+        });
+        let in_order: Vec<_> = (0..ELEMENTS).map(|n| n.to_string()).collect();
+        let mut failed = None;
+        for _ in 0..30 {
+            for (query, expected) in [
+                ("SORT list BY w_* GET w_*", &in_order[..]),
+                ("SORT_RO list BY w_* GET w_* LIMIT 0 900", &in_order[..900]),
+                ("SORT list BY w_* GET w_* STORE out", &in_order[..]),
+            ] {
+                let mut reply = run(&mut sorter, query);
+                if reply == integer(ELEMENTS as i64) {
+                    reply = run(&mut sorter, "LRANGE out 0 -1");
+                }
+                if reply != values(expected) {
+                    failed = Some(query);
+                }
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(failed, None, "the values are not the ones it sorted by");
+    });
+}
+
+#[test]
+fn store_looks_atomic_while_a_weight_changes() {
+    const ELEMENTS: i64 = 20_000;
+    let server = Server::start();
+    let mut sorter = Client::with_read_timeout(&server, Duration::from_secs(30));
+    let mut writer = Client::with_read_timeout(&server, Duration::from_secs(30));
+    let mut push = vec![b"RPUSH".to_vec(), b"source".to_vec()];
+    push.extend((0..=ELEMENTS).map(|n| n.to_string().into_bytes()));
+    assert_eq!(writer.call_many(&push), integer(ELEMENTS + 1));
+    let mut weights = vec![b"MSET".to_vec()];
+    for n in 0..ELEMENTS {
+        weights.push(format!("w_{n}").into_bytes());
+        weights.push(n.to_string().into_bytes());
+    }
+    assert_eq!(writer.call_many(&weights), ok());
+
+    // The last element moves up by one place with every write, so its place, or
+    // the value for GET, tells which of the writes the SORT has seen.
+    let moving = format!("w_{ELEMENTS}");
+    for query in [
+        "SORT source BY w_* STORE sorted",
+        "SORT source GET w_* STORE sorted",
+    ] {
+        assert_eq!(run(&mut writer, &format!("SET {moving} 0.5")), ok());
+        run(&mut writer, "DEL sorted");
+        sorter.send(&query.split(' ').map(str::as_bytes).collect::<Vec<_>>());
+        // While the destination is missing the SORT has not happened yet for
+        // this client, so it has to see the last weight written until then.
+        let mut written = 0;
+        loop {
+            assert_eq!(run(&mut writer, "MULTI"), ok());
+            assert_eq!(run(&mut writer, "EXISTS sorted"), queued());
+            let next = format!("SET {moving} {}.5", written + 1);
+            assert_eq!(run(&mut writer, &next), queued());
+            if run(&mut writer, "EXEC") == array(vec![integer(1), ok()]) {
+                break;
+            }
+            written += 1;
+        }
+        assert_eq!(sorter.read(), integer(ELEMENTS + 1));
+        let (place, expected) = if query.contains("BY") {
+            (written + 1, ELEMENTS.to_string())
+        } else {
+            (-1, format!("{written}.5"))
+        };
+        let found = run(&mut writer, &format!("LINDEX sorted {place}"));
+        assert_eq!(found, bulk(expected), "{query} after {written} writes");
+    }
+}
 #[test]
 fn store_survives_an_aof_restart() {
     let path = common::temp_path("reru-sort", ".aof");
@@ -650,6 +1109,25 @@ fn sorting_counts_as_an_access_for_lru() {
         assert_eq!(run(&mut c, &format!("RPUSH third {number}")), integer(1));
         assert_eq!(run(&mut c, "EXISTS first"), integer(1));
         assert_eq!(run(&mut c, "EXISTS second"), integer(0));
+    }
+}
+
+#[test]
+fn by_and_get_count_as_an_access_for_lru() {
+    // These four keys fit. Another string needs the room of one of them.
+    let server = Server::start_with(&["--maxmemory", "350", "--maxmemory-policy", "allkeys-lru"]);
+    let mut c = Client::new(&server);
+    for options in ["", " LIMIT 0 1"] {
+        assert_eq!(run(&mut c, "FLUSHALL"), ok());
+        assert_eq!(run(&mut c, "SET w_1 5"), ok());
+        assert_eq!(run(&mut c, "HSET h_1 f v"), integer(1));
+        assert_eq!(run(&mut c, "RPUSH list 1"), integer(1));
+        assert_eq!(run(&mut c, "SET idle x"), ok());
+        let query = format!("SORT_RO list BY w_* GET h_*->f{options}");
+        assert_eq!(run(&mut c, &query), line("v"));
+        assert_eq!(run(&mut c, "SET new x"), ok());
+        assert_eq!(run(&mut c, "EXISTS idle"), integer(0), "{query}");
+        assert_eq!(run(&mut c, "EXISTS w_1 h_1 list new"), integer(4));
     }
 }
 

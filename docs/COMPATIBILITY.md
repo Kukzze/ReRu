@@ -19,7 +19,7 @@ tests; it does not certify complete compatibility with Redis.
 | Bitmaps | `SETBIT`, `GETBIT`, `BITCOUNT`, `BITOP`, `BITPOS`, `BITFIELD`, `BITFIELD_RO` | Bitmaps stored as strings, byte/bit count ranges, AND/OR/XOR/NOT; bitfield GET/SET/INCRBY, signed/unsigned widths, `#` offsets and WRAP/SAT/FAIL overflow modes |
 | HyperLogLog | `PFADD`, `PFCOUNT`, `PFMERGE` | Approximate distinct counts, multi-key unions, binary members, Redis dense/sparse interchange, cached cardinality |
 | Geospatial | `GEOADD`, `GEOPOS`, `GEOHASH`, `GEODIST`, `GEOSEARCH`, `GEOSEARCHSTORE`, `GEORADIUS`, `GEORADIUSBYMEMBER`, `GEORADIUS_RO`, `GEORADIUSBYMEMBER_RO` | Geo points use sorted-set scores; NX/XX/CH, positions and distances, radius/box search, sort/count, decorated results, and destination storing |
-| Sorting | `SORT`, `SORT_RO` | Numeric or `ALPHA` order of lists, sets and sorted-set members with ASC/DESC and `LIMIT`; `SORT ... STORE` writes a list; `BY` and `GET` are unsupported |
+| Sorting | `SORT`, `SORT_RO` | Numeric or `ALPHA` order of lists, sets and sorted-set members with ASC/DESC and `LIMIT`; `BY` and `GET` patterns for strings and hash fields; `SORT ... STORE` writes a list |
 | Keyspace | `TYPE`, `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `DBSIZE`, `KEYS`, `SCAN`, `RANDOMKEY`, `COPY`, `RENAME`, `RENAMENX`, `TTL`, `PTTL`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `OBJECT ENCODING`, `OBJECT REFCOUNT`, `MEMORY USAGE`, `FLUSHDB`, `FLUSHALL` | Multiple keys, glob and type filtered scanning, rename/copy with TTL, relative/absolute expiry conditions with `EXPIRETIME` rounding half up and `PEXPIRETIME` exact for absolute deadlines, advisory encoding labels with Redis 8 thresholds, constant reference counts, logical per-key memory estimates, whole-database flush |
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` | Queuing, atomic execution relative to other commands, runtime errors, optimistic locking |
 | Pub/Sub | `PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBSUB` | Binary channels/messages, glob patterns, RESP2 subscribed mode, CHANNELS/NUMSUB/NUMPAT; local process only. Each subscriber has its own output buffer and writer thread; frames are queued whole, a publish never waits for a slow reader or skips a live listener, and a subscriber is dropped only above 32 MiB of buffered output or after staying above 8 MiB for 60 seconds. `UNSUBSCRIBE`/`PUNSUBSCRIBE` without names replies in sorted order where Redis uses hash order |
@@ -125,8 +125,7 @@ cover exact replies, legacy option/unit errors, binary names, destination
 overwrite/deletion, WATCH, transactions and AOF restart, with an optional
 Redis 8.10.2 differential test. Cross-dateline box behavior remains unverified.
 
-`SORT` and `SORT_RO` do not implement `BY` and `GET`: they return
-`ERR SORT BY is not supported by ReRu` and the same for `GET`. A sorted set is
+`SORT` and `SORT_RO` accept a list, a set or a sorted set. A sorted set is
 sorted by member, not by score. Numbers are compared as doubles and may be
 decimal, hexadecimal or infinite. Any other element fails the command, even one
 that `LIMIT` leaves out. Equal numbers such as `1` and `1.0` are ordered by
@@ -140,14 +139,33 @@ write even without `STORE`, so a read-only replica refuses it and runs
 `SORT_RO`. Above `maxmemory` Redis refuses every `SORT`; ReRu refuses only a
 `STORE` that would grow the dataset.
 
+`BY` sorts by the value of another key for each element. The element takes the
+place of the first `*` in the pattern, and `->field` behind it reads a hash field.
+A value that is missing, expired or of another type counts as 0, or with `ALPHA`
+as less than an empty string; any other value that is not a number fails the
+command without `ALPHA`. Equal numbers are ordered by the bytes of the elements.
+Equal strings stay in list order, as they do in the default Redis image when
+`LIMIT` leaves nothing out. In sets and sorted sets, where Redis has no fixed
+order for them, ReRu compares the bytes of the elements. `BY` with a pattern
+without `*` turns sorting off: a list keeps its order, a sorted set is returned by
+score and a set in byte order, each reversed by `DESC`. Redis has that order for a
+set only with `STORE`. `GET` returns nil for a missing value, which `STORE` writes
+as an empty string, and for every pattern without `*` except `#`, the element
+itself. In Cluster mode a pattern is refused with the error Redis gives, unless a
+hash tag in front of the `*` has the slot of the sorted key.
+
 Outside MULTI, `SORT` holds the command gate to copy the elements and to write
 the `STORE` list, but not while it sorts, so other clients are served meanwhile.
 The copy needs memory in proportion to the key. If the source is written during
 the sort, `STORE` sorts it again with the gate held, so the stored list is never
-older than the source. Inside MULTI the gate is held throughout. Tests in
+older than the source. Inside MULTI the gate is held throughout. What `BY` and
+`GET` read is copied together with the elements, so all of it is from the same
+moment. Where that is not possible the gate is held throughout as well: for
+`STORE` with a pattern that reads other keys, and for a `GET` that has to wait for
+the sort because of `LIMIT`. Tests in
 `tests/sort.rs` cover exact replies, error precedence, WATCH, blocked clients,
-AOF restart, replicas and concurrent writes, and an optional differential test
-compares both commands with Redis 8.10.2. Redis documents
+AOF restart, replicas and concurrent writes, and optional differential tests
+compare both commands with Redis 8.10.2. Redis documents
 [SORT](https://redis.io/docs/latest/commands/sort/) and
 [SORT_RO](https://redis.io/docs/latest/commands/sort_ro/).
 

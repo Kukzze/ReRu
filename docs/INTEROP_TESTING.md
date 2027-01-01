@@ -46,6 +46,8 @@ on x86-64 Linux. CI compares on x86-64 Linux.
 `sort_matches_redis_8` fails against a Redis that runs on macOS or comes from the
 Alpine image. The test sorts list strings that are equal up to a zero byte. The
 default Redis image leaves those in list order, and the other two do not.
+`sort_by_and_get_match_redis_8` sorts list elements with equal `BY` strings, and
+fails against the Alpine image for the same reason.
 
 ## RDB interoperability
 

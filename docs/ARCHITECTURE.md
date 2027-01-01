@@ -127,7 +127,9 @@ parsed command and the store, and return raw RESP bytes.
 5. Everything else goes through `execute_command`, a dispatch over the command
    name that delegates to the owning module. `SORT` and `SORT_RO` outside a
    transaction sort a copy of the elements first, in `sort::prepare`, before
-   they take the command gate to finish.
+   they take the command gate to finish. They hold it from the start for a
+   `STORE` with patterns that read other keys, and for a `GET` that has to wait
+   for the sort because of `LIMIT`.
 6. After a mutating command, `record_write` updates watch registrations,
    `is_mutating` decides whether persistence runs, and `save_and_publish`
    writes the snapshot/AOF and forwards the change to replicas.
