@@ -38,6 +38,10 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
   rejected calls and failed calls per command and subcommand. It is included in
   `INFO all` and `INFO everything` but not in the default report, and
   `CONFIG RESETSTAT` clears it.
+- Added `LATENCY HISTOGRAM [command ...]` and the `latencystats` section of
+  `INFO` with p50, p99 and p99.9 per command, using the buckets and bounds of
+  Redis 8.10.2. `CONFIG RESETSTAT` clears both. Outside `MULTI`, commands that
+  can block are left out, because ReRu does not measure their execution time.
 
 - Added a Criterion benchmark suite for seven core commands over RESP, with a
   CI smoke run and instructions for comparing branches.

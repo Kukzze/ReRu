@@ -145,14 +145,17 @@ pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
             .iter()
             .any(|section| section.eq_ignore_ascii_case(name))
     };
-    // Redis leaves commandstats out of the default report.
-    let wants_command_stats = sections.iter().any(|section| {
-        [b"commandstats".as_slice(), b"all", b"everything"]
-            .iter()
-            .any(|name| section.eq_ignore_ascii_case(name))
-    });
+    // Redis leaves commandstats and latencystats out of the default report.
+    let opted_in = |name: &[u8]| {
+        sections.iter().any(|section| {
+            [name, b"all", b"everything"]
+                .iter()
+                .any(|name| section.eq_ignore_ascii_case(name))
+        })
+    };
     let mut report = String::new();
-    // Redis emits clients, memory, persistence, stats, commandstats, then keyspace.
+    // Redis emits clients, memory, persistence, stats, commandstats,
+    // latencystats, then keyspace.
     if wanted(b"clients") {
         report.push_str(&store.clients.info(store.client_registry.blocked_count()));
     }
@@ -187,8 +190,12 @@ pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
         ));
         report.push_str(&store.clients.stats());
     }
-    if wants_command_stats {
+    if opted_in(b"commandstats") {
         report.push_str(&store.command_stats.info());
+    }
+    if opted_in(b"latencystats") {
+        end_section(&mut report);
+        report.push_str(&store.command_stats.latency_info());
     }
     if wanted(b"keyspace") {
         let now = Instant::now();
@@ -196,9 +203,7 @@ pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
             let entries = store.entries.lock().unwrap();
             keyspace_summary(&entries, now)
         };
-        if !report.is_empty() && !report.ends_with("\r\n\r\n") {
-            report.push_str("\r\n");
-        }
+        end_section(&mut report);
         report.push_str("# Keyspace\r\n");
         if summary.keys > 0 {
             report.push_str(&format!(
@@ -208,6 +213,13 @@ pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
         }
     }
     protocol::bulk(report.as_bytes())
+}
+
+/// Leave a blank line before the next section.
+fn end_section(report: &mut String) {
+    if !report.is_empty() && !report.ends_with("\r\n\r\n") {
+        report.push_str("\r\n");
+    }
 }
 
 struct KeyspaceSummary {
