@@ -77,6 +77,10 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 - Added `HGETDEL` and exact `SUNIONCARD` and `SDIFFCARD` with `LIMIT`.
 
+- Added hash field TTLs to Redis RDB files and `DUMP` payloads. ReRu reads both
+  Redis encodings (types 24 and 25) and writes type 24 with RDB version 12.
+  `SAVE`, `BGSAVE` and `DUMP` no longer refuse such hashes.
+
 - Added `MEMORY USAGE key [SAMPLES count]`, which reports ReRu's logical
   per-key estimate (key name, value and entry overhead) rather than allocator
   memory or process RSS. `SAMPLES` is validated and ignored.
